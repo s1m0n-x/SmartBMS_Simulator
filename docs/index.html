@@ -1,0 +1,410 @@
+<!DOCTYPE html>
+<html lang="en" translate="no">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="google" content="notranslate" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SmartBMS Simulator — ESP32-C3-Zero</title>
+  <link rel="stylesheet" href="style.css?v=36" />
+</head>
+<body>
+  <div class="wrap">
+    <!-- TOP BAR -->
+    <header id="topBar" class="topbar offline-compact">
+      <div class="brand">
+        <h1>Smart<span>BMS</span> Simulator</h1>
+        <span class="sub" data-i18n="subtitle">ESP32-C3-Zero</span>
+      </div>
+      <div class="top-controls">
+        <div class="top-left">
+          <div id="modeBar" class="mode-bar hidden">
+            <button class="mode-btn" data-mode="jbd" title="JBD — Stable">JBD</button>
+            <button class="mode-btn" data-mode="ant" title="ANT — Stable">ANT</button>
+            <button class="mode-btn" data-mode="daly" title="Daly — Beta">Daly <sup class="m-tag beta">β</sup></button>
+            <button class="mode-btn" data-mode="jk" title="JK — Alpha (v5 App only)">JK <sup class="m-tag alpha">α</sup></button>
+            <button class="mode-btn" data-mode="mitm" title="BLE MITM Sniffer">MITM</button>
+          </div>
+        </div>
+        <div class="top-center">
+          <button id="btnTopFlash" class="btn sm hidden" data-i18n="topFlashBtn">Flasher</button>
+          <button id="btnSaveNvs" class="btn sm hidden" data-i18n="saveNvs">Save to NVS</button>
+        </div>
+        <div class="top-right">
+          <div id="connPill" class="pill"><span class="dot"></span><span id="connTxt">Offline</span></div>
+          <button id="btnConnect" class="btn primary" data-i18n="connect">Connect USB</button>
+          <button id="btnLang" class="btn sm">EN</button>
+        </div>
+      </div>
+    </header>
+
+    <!-- VIEW 1: WEB FLASHER (AUTO-SHOWN WHEN OFFLINE OR VIA TOP FLASH BUTTON) -->
+    <section id="tab-flasher" class="tab-sec">
+      <div class="grid-2">
+        <!-- LEFT: 1-CLICK DIRECT FLASHER -->
+        <div class="card">
+          <div class="card-head">
+            <h2 data-i18n="flashTitle">5-in-1 Firmware Web-Installer (1-Click Direct Flash)</h2>
+          </div>
+          <div class="banner" data-i18n="flashHint">
+            Connect your ESP32-C3-Zero via USB-C and click 'Flash Firmware' — flashes directly without extra menus, preserves NVS profiles (unless 'Erase NVS' is active), and auto-connects when done.
+          </div>
+
+          <div id="noWebSerialBanner" class="banner warn hidden" data-i18n="noWebSerial">
+            WebSerial requires Chrome or Edge over HTTPS / localhost.
+          </div>
+
+          <div id="flashProgressWrap" class="flash-prog-wrap hidden">
+            <div class="flash-prog-head">
+              <span id="flashStatusTxt">Connecting...</span>
+              <span id="flashPctTxt">0 %</span>
+            </div>
+            <div class="flash-bar"><div id="flashBarFill" class="flash-bar-fill" style="width:0%"></div></div>
+            <div id="flashLogOut" class="console-out" style="height:115px;"></div>
+          </div>
+
+          <div class="flash-action-box">
+            <div class="flash-target-meta">
+              <div id="flashTargetName" class="ft-title">SmartBMS 5-in-1 All-in-One (ESP32-C3-Zero)</div>
+            </div>
+            <div class="flash-cta-group">
+              <label class="nvs-toggle" title="Erase saved NVS profiles during flash">
+                <input id="chkFlashErase" type="checkbox" />
+                <span class="nvs-track"></span>
+                <span data-i18n="flashEraseLbl">Erase NVS</span>
+              </label>
+              <button id="btnFlashNow" class="btn primary lg" data-i18n="flashBtn">Flash Firmware</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- RIGHT: 5-IN-1 MODES & MATURITY OVERVIEW -->
+        <div class="card">
+          <div class="card-head">
+            <h2 data-i18n="maturityLbl">Included 5-in-1 Modes &amp; Release Status</h2>
+          </div>
+
+          <div class="mode-list">
+            <div class="mode-row">
+              <div class="mr-main">
+                <div class="mr-head"><strong>JBD (Xiaoxiang)</strong><code>JBD-vBMS</code></div>
+                <div class="mr-desc" data-i18n="mDescJbd">EEPROM save, app auth, 11x shutdown counters &amp; balancing</div>
+              </div>
+              <span class="st-badge ok">STABLE</span>
+            </div>
+
+            <div class="mode-row">
+              <div class="mr-main">
+                <div class="mr-head"><strong>ANT Smart BMS</strong><code>ANT-vBMS</code></div>
+                <div class="mr-desc" data-i18n="mDescAnt">ANT App v1 &amp; v2 support, 64-bit alarms/warnings &amp; history</div>
+              </div>
+              <span class="st-badge ok">STABLE</span>
+            </div>
+
+            <div class="mode-row">
+              <div class="mr-main">
+                <div class="mr-head"><strong>Daly Smart BMS</strong><code>DL-vBMS</code></div>
+                <div class="mr-desc" data-i18n="mDescDaly">Dual BLE Modbus V2 &amp; Classic protocol</div>
+              </div>
+              <span class="st-badge warn">BETA</span>
+            </div>
+
+            <div class="mode-row">
+              <div class="mr-main">
+                <div class="mr-head"><strong>JK Smart BMS</strong><code>jK-vBMS</code></div>
+                <div class="mr-desc" data-i18n="mDescJk">Telemetry &amp; settings (JK BMS App v5)</div>
+              </div>
+              <span class="st-badge danger" data-i18n="jkAlphaTag">ALPHA · v5 App only</span>
+            </div>
+
+            <div class="mode-row">
+              <div class="mr-main">
+                <div class="mr-head"><strong>BLE MITM Sniffer</strong><code>BLE Proxy</code></div>
+                <div class="mr-desc" data-i18n="mDescMitm">Live BLE packet proxy &amp; decoder between official app and real BMS</div>
+              </div>
+              <span class="st-badge info">SNIFFER</span>
+            </div>
+          </div>
+
+          <div class="banner ok" style="margin-top:auto;" data-i18n="alreadyFlashedHint">
+            Board already flashed? Simply click "Connect USB" in the top bar — the active BMS mode is detected automatically.
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: LIVE CONTROLLER -->
+    <section id="tab-controller" class="tab-sec hidden">
+      <div id="bmsMaturityBanner" class="banner warn hidden"></div>
+      <!-- KPI ROW -->
+      <div class="kpi-row">
+        <div class="kpi"><div class="lbl" data-i18n="kpiVolt">Pack Voltage</div><div class="val" id="kpiV">— V</div></div>
+        <div class="kpi"><div class="lbl" data-i18n="kpiCurr">Current</div><div class="val" id="kpiI">— A</div></div>
+        <div class="kpi"><div class="lbl" data-i18n="kpiPower">Power</div><div class="val" id="kpiW">— W</div></div>
+        <div class="kpi"><div class="lbl">SoC</div><div class="val" id="kpiSoc">— %</div></div>
+        <div class="kpi"><div class="lbl" data-i18n="kpiDelta">Cell Delta</div><div class="val" id="kpiDelta">— mV</div></div>
+      </div>
+
+      <div class="grid-2">
+        <!-- CONTROLS CARD -->
+        <div class="card">
+          <div class="card-head">
+            <h2 data-i18n="ctrlTitle">Live Parameters &amp; MOSFETs</h2>
+          </div>
+
+          <div class="slider-list">
+            <div class="slider-row">
+              <label data-i18n="lblAllCells">All Cells</label>
+              <input id="slVcell" type="range" min="1.80" max="4.35" step="0.01" value="3.95" />
+              <input id="inVcell" type="number" min="1.50" max="4.50" step="0.01" value="3.95" />
+              <span class="unit">V</span>
+            </div>
+
+            <div class="slider-row">
+              <label data-i18n="lblCurr">Current</label>
+              <input id="slCurr" type="range" min="-150" max="150" step="0.5" value="0" />
+              <input id="inCurr" type="number" min="-500" max="500" step="0.1" value="0.0" />
+              <span class="unit">A</span>
+            </div>
+
+            <div class="slider-row">
+              <label>SoC</label>
+              <input id="slSoc" type="range" min="0" max="100" step="1" value="85" />
+              <input id="inSoc" type="number" min="0" max="100" step="1" value="85" />
+              <span class="unit">%</span>
+            </div>
+          </div>
+
+          <div class="switches">
+            <button id="swChg" class="sw-btn on" data-i18n="swChg">Charge MOS: ON</button>
+            <button id="swDsg" class="sw-btn on" data-i18n="swDsg">Discharge MOS: ON</button>
+            <button id="swBal" class="sw-btn" data-i18n="swBal">Balance MOS: OFF</button>
+          </div>
+        </div>
+
+        <!-- DEFAULTS & SENSOR CONFIGURATOR -->
+        <div class="card">
+          <div class="card-head">
+            <h2 data-i18n="cfgTitle">Defaults &amp; Sensor Configurator</h2>
+            <button id="btnSimReset" class="btn sm danger" data-i18n="simReset">Factory Reset</button>
+          </div>
+
+          <div class="cfg-grid">
+            <div class="cfg-field">
+              <label data-i18n="lblCells">Cell String</label>
+              <input id="inCells" type="number" min="4" max="48" value="16" />
+              <span class="unit">S</span>
+            </div>
+            <div class="cfg-field">
+              <label data-i18n="lblCap">Capacity</label>
+              <input id="inCap" type="number" min="1" max="1000" step="1" value="25" />
+              <span class="unit">Ah</span>
+            </div>
+            <div class="cfg-field">
+              <label data-i18n="lblCellDiff">Cell Diff</label>
+              <input id="inDiff" type="number" min="0" max="1500" step="5" value="60" />
+              <span class="unit">mV</span>
+            </div>
+            <div class="cfg-field">
+              <label data-i18n="lblNtcNum">NTC Count</label>
+              <input id="inNtcNum" type="number" min="0" max="8" value="2" />
+              <span class="unit" data-i18n="unitPcs">pcs</span>
+            </div>
+          </div>
+
+          <div>
+            <div class="sub-lbl" data-i18n="lblTemps">Temperature Sensors</div>
+            <div class="temp-grid" id="tempSensorsGrid">
+              <div class="temp-field">
+                <label>MOS</label>
+                <input id="inTmos" type="number" min="-20" max="110" value="20" />
+                <span class="unit">°C</span>
+              </div>
+              <div id="ntcGrid" style="display:contents;"></div>
+            </div>
+          </div>
+
+          <div class="card-foot">
+            <div id="lblChemPresets" class="sub-lbl" data-i18n="lblChemPresets">Chemistry</div>
+            <div class="presets-3">
+              <button class="btn sm active" data-simpreset="lion">Li-Ion / NMC</button>
+              <button class="btn sm" data-simpreset="lfp">LiFePO4 (LFP)</button>
+              <button class="btn sm" data-simpreset="lto">LTO</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- CELLS BAR CHART -->
+      <div class="card">
+        <div class="card-head">
+          <h2 data-i18n="cellsTitle">Individual Cell Voltages (Click cell to edit)</h2>
+          <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;">
+            <span id="cellSummary" style="font-size:11px;color:var(--muted);">—</span>
+            <label class="nvs-toggle accent-toggle" title="Timed cell-drift &amp; passive balancing animation (restores cell voltages when stopped/finished)">
+              <input id="chkBalSim" type="checkbox" />
+              <span class="nvs-track"></span>
+              <span id="lblBalSim" data-i18n="preDrift">Cell Drift + Balance</span>
+            </label>
+          </div>
+        </div>
+        <div id="cellsGrid" class="cells-grid"></div>
+      </div>
+
+      <!-- ALARM / WARNING MATRIX -->
+      <div class="card">
+        <div class="card-head">
+          <h2 data-i18n="faultTitle">Protection &amp; Warning Matrix</h2>
+          <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;">
+            <label class="nvs-toggle ok-toggle" title="Automatic real-time threshold check &amp; MOSFET cutoff against NVS limits">
+              <input id="chkAutoProt" type="checkbox" checked />
+              <span class="nvs-track"></span>
+              <span data-i18n="autoProtLbl">Live Protection</span>
+            </label>
+            <button id="btnClearFaults" class="btn sm danger" data-i18n="clearAll">Clear All</button>
+          </div>
+        </div>
+        <div id="faultGrid" class="fault-grid"></div>
+        <div id="warnWrap" class="hidden">
+          <div style="font-size:11px;color:var(--warn);font-weight:700;margin:6px 0 4px;" data-i18n="warnSub">ANT Warnings</div>
+          <div id="warnGrid" class="fault-grid"></div>
+        </div>
+      </div>
+
+      <!-- CYCLE & ERROR / SHUTDOWN COUNTER EDITOR -->
+      <div class="card" id="counterEditorCard">
+        <div class="card-head">
+          <h2 data-i18n="cntTitle">Cycle &amp; Shutdown Counters</h2>
+          <button id="btnZeroErrCnt" class="btn sm danger" data-i18n="cntZeroBtn">Zero Fault Counters</button>
+        </div>
+
+        <div class="cnt-top-row">
+          <div class="cnt-field primary">
+            <label data-i18n="lblCycles">Charge Cycles</label>
+            <input id="inCycles" type="number" min="0" max="65535" step="1" value="42" />
+          </div>
+          <div id="antChgCntWrap" class="cnt-field primary hidden">
+            <label data-i18n="lblChgCount">Charge Events</label>
+            <input id="inAntChgCnt" type="number" min="0" max="65535" step="1" value="42" />
+          </div>
+        </div>
+
+        <div id="errCntSection">
+          <div class="sub-lbl" data-i18n="cntSubLbl">Protection / Shutdown Counters (uint16 · persisted in NVS)</div>
+          <div id="errCntGrid" class="cnt-grid"></div>
+        </div>
+
+        <div id="errCntNote" class="banner hidden"></div>
+      </div>
+
+      <!-- SERIAL CONSOLE -->
+      <div class="card">
+        <div class="card-head">
+          <h2 data-i18n="consoleTitle">Live Serial Console (115200 baud)</h2>
+          <div class="top-actions">
+            <button class="btn sm" data-cli="log off" data-log-lvl="0" data-i18n="logOff">Log: Off</button>
+            <button class="btn sm active" data-cli="log on" data-log-lvl="1" data-i18n="logOn">Log: Normal</button>
+            <button class="btn sm" data-cli="log all" data-log-lvl="2" data-i18n="logAll">Log: All</button>
+            <button class="btn sm" data-cli="status">Status</button>
+            <button id="btnClearLog" class="btn sm" data-i18n="clearLog">Clear</button>
+          </div>
+        </div>
+        <div id="consoleOut" class="console-out"></div>
+        <div class="console-in">
+          <input id="consoleIn" type="text" placeholder="help / status / set current -10 ..." />
+          <button id="btnSendCli" class="btn primary sm" data-i18n="send">Send</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: MITM SNIFFER -->
+    <section id="tab-mitm" class="tab-sec hidden">
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-head">
+            <h2 data-i18n="mitmTypeTitle">Target BMS Type &amp; BLE Scan</h2>
+            <button id="btnMitmRescan" class="btn sm primary" data-i18n="mitmRescan">Rescan</button>
+          </div>
+          <div class="seg-row">
+            <button class="seg-btn" data-mitm-type="1">1 · JBD</button>
+            <button class="seg-btn" data-mitm-type="2">2 · ANT</button>
+            <button class="seg-btn" data-mitm-type="3">3 · JK</button>
+            <button class="seg-btn" data-mitm-type="4">4 · Daly</button>
+          </div>
+          <div>
+            <div style="color:var(--muted);font-size:11px;margin-bottom:5px;" data-i18n="mitmFound">Discovered BMS Devices (Click to connect)</div>
+            <div id="mitmDevList" class="presets"><span style="color:var(--muted);font-size:11px;" data-i18n="mitmNoDev">Select a BMS type above to start a 5s BLE scan.</span></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2 data-i18n="mitmOptTitle">Sniffer Options &amp; Logging</h2>
+            <div class="top-actions">
+              <button id="btnMitmHelp" class="btn sm" data-i18n="mitmHelp">Help</button>
+              <button id="btnMitmReboot" class="btn sm danger" data-i18n="mitmReboot">Reboot</button>
+            </div>
+          </div>
+          <div>
+            <div style="color:var(--muted);font-size:11px;margin-bottom:5px;" data-i18n="mitmLogLbl">Console Log Level</div>
+            <div class="seg-row" id="mitmLogGroup">
+              <button class="seg-btn" data-mitm-log="0" data-i18n="mlog0">Mute</button>
+              <button class="seg-btn active" data-mitm-log="1" data-i18n="mlog1">Writes Only</button>
+              <button class="seg-btn" data-mitm-log="2" data-i18n="mlog2">Decoded</button>
+              <button class="seg-btn" data-mitm-log="3" data-i18n="mlog3">Full Hex</button>
+            </div>
+          </div>
+          <div class="switches">
+            <button id="btnJkHack" class="sw-btn bal" style="grid-column: 1 / -1;">JK Auth Hack: OFF</button>
+          </div>
+          <div class="banner" data-i18n="jkHackHint">
+            JK Auth Hack (optional): Replaces JK App's MAC-encrypted 0x97 handshake with plaintext during MITM so the real JK BMS replies cleanly.
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2 data-i18n="mitmConsoleTitle">Live MITM Capture Log</h2>
+          <button id="btnMitmClear" class="btn sm" data-i18n="clearLog">Clear</button>
+        </div>
+        <div id="mitmOut" class="console-out" style="height:260px;"></div>
+        <div class="console-in">
+          <input id="mitmIn" type="text" placeholder="1-4 / r / 0 / j / log 0-3 / reboot ..." />
+          <button id="btnMitmSend" class="btn primary sm" data-i18n="send">Send</button>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- FACTORY RESET CONFIRMATION MODAL -->
+  <div id="resetModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="card-head">
+        <h2 id="resetModalTitle">Factory Reset</h2>
+      </div>
+      <div id="resetModalMsg" class="banner warn"></div>
+      <div class="modal-actions">
+        <button id="btnResetCancel" class="btn sm" data-i18n="cancel">Cancel</button>
+        <button id="btnResetAllConfirm" class="btn sm danger" data-i18n="resetAllBtn">Reset All 4 BMS</button>
+        <button id="btnResetConfirm" class="btn sm primary" data-i18n="resetConfirmBtn">Reset Active BMS</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- DIRECT FLASH CONFIRMATION MODAL (WHEN USB ALREADY CONNECTED) -->
+  <div id="flashModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="card-head">
+        <h2 id="flashModalTitle">Flash Firmware</h2>
+      </div>
+      <div id="flashModalMsg" class="banner"></div>
+      <div class="modal-actions">
+        <button id="btnFlashCancel" class="btn sm" data-i18n="cancel">Cancel</button>
+        <button id="btnFlashConfirm" class="btn sm primary" data-i18n="flashConfirmBtn">Flash &amp; Reconnect</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="app.js?v=36"></script>
+</body>
+</html>

@@ -1,0 +1,14 @@
+.pio/
+.vscode/
+docs/dev/
+tools/
+scratch/
+*.bat
+TODO*.md
+WALKTHROUGH*.md
+*.log
+*.btsnoop
+.DS_Store
+Thumbs.db
+__pycache__/
+*.pyc
