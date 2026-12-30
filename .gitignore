@@ -2,6 +2,7 @@
 .vscode/
 docs/dev/
 tools/
+scripts/
 scratch/
 *.bat
 TODO*.md
