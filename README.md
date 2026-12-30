@@ -8,6 +8,10 @@
 
 **5-in-1 Bluetooth Smart-BMS Simulator & BLE MITM Sniffer for the Waveshare ESP32-C3-Zero — test BMS apps, dashboards, custom BLE integrations, ESPHome setups, alarms, and cell balancing safely on your desk without a live high-voltage battery pack.**
 
+<p align="center">
+  <img src="docs/assets/smartbms_5in1_modes.gif" alt="SmartBMS Simulator 5-in-1 WebUI & Official BMS Apps Showcase (JBD, ANT, Daly, JK, BLE MITM)" width="100%">
+</p>
+
 ---
 
 ## 🚀 Quick Start — Flash & Control in 30 Seconds (No IDE Required)
@@ -52,6 +56,8 @@ All 5 modes are packed into **one single firmware** and can be switched with one
 
 ## 💡 Supported Hardware & Onboard RGB LED Guide
 
+<img align="right" src="docs/assets/esp32_c3_zero_hardware.jpg" alt="Waveshare ESP32-C3-Zero running SmartBMS Simulator" width="230">
+
 This firmware is built exclusively for the **[Waveshare ESP32-C3-Zero](https://www.waveshare.com/wiki/ESP32-C3-Zero)** (`ESP32-C3FN4`, 160 MHz RISC-V, 4 MB Flash, native USB-C Serial/JTAG, onboard `WS2812` RGB LED on `GPIO 10`). No external components or soldering are required.
 
 | Onboard LED Color | Status Meaning |
@@ -61,6 +67,8 @@ This firmware is built exclusively for the **[Waveshare ESP32-C3-Zero](https://w
 | **Yellow (short flash)** | Live BLE data packet received / transmitted |
 | **Red (fast blink)** | Active BMS protection / alarm fault triggered |
 | **Magenta (short flash)** | USB Serial CLI / WebUI command received |
+
+<br clear="right"/>
 
 ---
 
