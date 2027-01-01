@@ -92,13 +92,11 @@ esptool.py --chip esp32c3 --baud 921600 write_flash 0x0 SmartBMS_Simulator_v1.0.
 
 ---
 
-## 🤖 AI / MCP Server (`mcp_smartbms/`)
+## 🤖 AI / MCP Integration
 
-Control all 4 BMS simulators, inject physical BMS probes (`mitm`), and capture/decode BLE packets directly from **Antigravity, Claude Code, Cursor, VS Code Copilot, Windsurf, or Cline** via standard `stdio` MCP:
+Control all 4 BMS simulators or analyze real BMS hardware directly from your AI coding assistant (**Antigravity, Claude Code, Cursor, VS Code Copilot, Windsurf, Cline**) via the included **`mcp_smartbms/`** server and the 1-click **AI / MCP** toggle in the WebUI.
 
-- **1-Click WebUI Port Handover:** Click **AI / MCP** in the WebUI top-bar to release the USB-CDC port for your AI agent without rebooting, and click **Resume WebUI** when finished (or press the physical **BOOT / `GPIO 9`** button on the ESP32-C3-Zero to exit `api on` mode).
-- **Zero-Config Discovery & Safety:** Auto-detects the ESP32-C3-Zero (`VID:PID 303A:1001`), embeds full protocol guides (`smartbms://guide/full`), and blocks non-read physical BMS writes by default unless explicitly enabled.
-- **Setup & AI Instructions:** See [mcp_smartbms/README.md](mcp_smartbms/README.md) and [mcp_smartbms/AI_PROTOCOL_GUIDE.md](mcp_smartbms/AI_PROTOCOL_GUIDE.md) (`pip install -r mcp_smartbms/requirements.txt`).
+👉 Full setup, IDE configs, and tool reference: **[AI / MCP Server Wiki](https://github.com/s1m0n-x/SmartBMS_Simulator/wiki/MCP-Server)**
 
 ---
 
