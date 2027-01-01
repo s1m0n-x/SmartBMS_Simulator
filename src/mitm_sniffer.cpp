@@ -332,15 +332,20 @@ void MitmSniffer::connectToTarget(NimBLEAddress address) {
             }
         }
 
+        const char* proxyAdvName = "MITM-c3";
+        switch (targetType) {
+            case TargetBmsType::JBD:  proxyAdvName = "JBD-c3";  break;
+            case TargetBmsType::ANT:  proxyAdvName = "ant-c3";  break;
+            case TargetBmsType::JK:   proxyAdvName = "jK-c3";   break;
+            case TargetBmsType::DALY: proxyAdvName = "DL-c3";   break;
+            default: break;
+        }
+
         if (targetType == TargetBmsType::DALY) {
-            // For Daly (Red App), we MUST broadcast our OWN ESP32 MAC address in the name and Mfg Data
-            // If we just copy the original name, the app rejects us due to MAC mismatch.
+            // For Daly (Red App), broadcast our OWN ESP32 MAC address in Mfg Data while using distinct proxy name
             uint8_t mac[6];
             esp_read_mac(mac, ESP_MAC_BT);
-            
-            char devName[30];
-            sprintf(devName, "DL-%02X%02X%02X%02X%02X%02X", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
-            
+
             std::string mfgData = "";
             mfgData += (char)0x06;
             mfgData += (char)0x01;
@@ -351,19 +356,15 @@ void MitmSniffer::connectToTarget(NimBLEAddress address) {
             mfgData += (char)0x44; // 'D'
             mfgData += (char)0x4C; // 'L'
 
-            NimBLEDevice::setDeviceName(devName);
-            pAdvertising->setName(devName);
+            NimBLEDevice::setDeviceName(proxyAdvName);
+            pAdvertising->setName(proxyAdvName);
             pAdvertising->setManufacturerData(mfgData);
-            
+
             // Re-add the service UUID (Daly Red App checks this in advertising packets)
             pAdvertising->addServiceUUID(targetServiceUUID);
-            
         } else {
-            // For other BMS types, cloning the original name usually works fine
-            if (!originalName.empty()) {
-                NimBLEDevice::setDeviceName(originalName.c_str());
-                pAdvertising->setName(originalName.c_str());
-            }
+            NimBLEDevice::setDeviceName(proxyAdvName);
+            pAdvertising->setName(proxyAdvName);
             if (originalMfgData.length() > 0) {
                 pAdvertising->setManufacturerData(originalMfgData);
             } else if (targetType == TargetBmsType::JK) {
@@ -374,14 +375,15 @@ void MitmSniffer::connectToTarget(NimBLEAddress address) {
             for (const auto& sd : originalServiceData) {
                 pAdvertising->setServiceData(sd.first, sd.second);
             }
-            
+
             // Re-add the service UUID (essential for app filtering)
             pAdvertising->addServiceUUID(targetServiceUUID);
         }
-        
+
         pAdvertising->setScanResponse(true);
         pAdvertising->start();
-        Serial.printf("Proxy Server is now advertising as '%s'. Waiting for App to connect...\n", originalName.c_str());
+        Serial.printf("Proxy Server is now advertising as '%s' (target '%s'). Waiting for App to connect...\n",
+                      proxyAdvName, originalName.c_str());
         currentState = MitmState::PROXYING;
         
     } else {
