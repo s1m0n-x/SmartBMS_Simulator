@@ -106,7 +106,7 @@ private:
     void setupProxyServer();
     void setTargetUUIDs();
     bool parseTargetType(const char* tok, TargetBmsType& out_type) const;
-    bool injectPacket(bool to_bms, const uint8_t* data, size_t len);
+    bool injectPacket(uint16_t target_char_uuid, bool force_with_response, bool to_bms, const uint8_t* data, size_t len);
 
     void emitStateJson(const char* event = nullptr) const;
     void emitScanJson() const;

@@ -280,7 +280,7 @@ bool MitmSniffer::parseTargetType(const char* tok, TargetBmsType& out_type) cons
     return false;
 }
 
-bool MitmSniffer::injectPacket(bool to_bms, const uint8_t* data, size_t len) {
+bool MitmSniffer::injectPacket(uint16_t target_char_uuid, bool force_with_response, bool to_bms, const uint8_t* data, size_t len) {
     if (!data || len == 0) return false;
 
     if (to_bms) {
@@ -290,8 +290,10 @@ bool MitmSniffer::injectPacket(bool to_bms, const uint8_t* data, size_t len) {
             return false;
         }
         NimBLERemoteCharacteristic* pRemote = nullptr;
+        NimBLEUUID wantUuid = target_char_uuid ? NimBLEUUID(target_char_uuid) : targetWriteUUID;
         for (const auto& kv : charMap) {
-            if (kv.second && kv.second->getUUID().equals(targetWriteUUID)) {
+            if (kv.second && kv.second->getUUID().equals(wantUuid) &&
+                (kv.second->canWriteNoResponse() || kv.second->canWrite())) {
                 pRemote = kv.second;
                 break;
             }
@@ -310,7 +312,7 @@ bool MitmSniffer::injectPacket(bool to_bms, const uint8_t* data, size_t len) {
             return false;
         }
 
-        bool response = !pRemote->canWriteNoResponse() && pRemote->canWrite();
+        bool response = force_with_response ? true : (!pRemote->canWriteNoResponse() && pRemote->canWrite());
         bool ok = pRemote->writeValue(data, len, response);
         if (!ok) {
             ok = pRemote->writeValue(data, len, !response);
@@ -506,12 +508,25 @@ bool MitmSniffer::handleMitmApiCommand(const char* line) {
         while (*p && isspace(static_cast<unsigned char>(*p))) p++;
 
         bool to_bms = false;
+        uint16_t override_uuid = 0;
+        bool force_rsp = false;
         if (strcasecmp(dir_tok, "bms") == 0) {
             to_bms = true;
+        } else if (strcasecmp(dir_tok, "bmsw") == 0) {
+            to_bms = true;
+            force_rsp = true;
+        } else if (strcasecmp(dir_tok, "bms2") == 0) {
+            to_bms = true;
+            override_uuid = 0xFFE2;
+            force_rsp = true;
+        } else if (strcasecmp(dir_tok, "bms3") == 0) {
+            to_bms = true;
+            override_uuid = 0xFFE3;
+            force_rsp = true;
         } else if (strcasecmp(dir_tok, "app") == 0) {
             to_bms = false;
         } else {
-            Serial.println("MITM_ACK:{\"ok\":false,\"err\":\"usage: mitm inject <bms|app> <hex>\"}");
+            Serial.println("MITM_ACK:{\"ok\":false,\"err\":\"usage: mitm inject <bms|bmsw|bms2|bms3|app> <hex>\"}");
             return true;
         }
 
@@ -522,7 +537,7 @@ bool MitmSniffer::handleMitmApiCommand(const char* line) {
             Serial.println("MITM_ACK:{\"ok\":false,\"err\":\"invalid_hex_payload\"}");
             return true;
         }
-        injectPacket(to_bms, payload, plen);
+        injectPacket(override_uuid, force_rsp, to_bms, payload, plen);
         return true;
     }
 
@@ -796,7 +811,13 @@ bool MitmSniffer::connectToTarget(NimBLEAddress address) {
                                 remoteToLocalMap[pRemoteChar] = pLocalChar;
 
                                 if (!g_api_mode) {
-                                    Serial.printf("  Mapped Characteristic: %s\n", pRemoteChar->getUUID().toString().c_str());
+                                    Serial.printf("  Mapped Characteristic: %s (R:%d W:%d WNR:%d N:%d I:%d)\n",
+                                                  pRemoteChar->getUUID().toString().c_str(),
+                                                  pRemoteChar->canRead() ? 1 : 0,
+                                                  pRemoteChar->canWrite() ? 1 : 0,
+                                                  pRemoteChar->canWriteNoResponse() ? 1 : 0,
+                                                  pRemoteChar->canNotify() ? 1 : 0,
+                                                  pRemoteChar->canIndicate() ? 1 : 0);
                                 }
 
                                 if (pRemoteChar->canNotify()) {
@@ -912,13 +933,16 @@ void MitmSniffer::setupProxyServer() {
     pServer->setCallbacks(this);
 
     // Pre-register all 3 BMS GATT service families so target types can be switched live without rebooting:
-    // 1. ANT & JK (0xFFE0 / 0xFFE1)
+    // 1. ANT & JK (0xFFE0: 0xFFE1 + 0xFFE2 + 0xFFE3 for newer 3-characteristic JK BMS models)
     {
         NimBLEService* pSvc = pServer->createService(NimBLEUUID((uint16_t)0xFFE0));
-        NimBLECharacteristic* pChar = pSvc->createCharacteristic(
-            NimBLEUUID((uint16_t)0xFFE1),
-            NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_NR | NIMBLE_PROPERTY::NOTIFY);
-        pChar->setCallbacks(this);
+        static const uint16_t kFfeChars[3] = {0xFFE1, 0xFFE2, 0xFFE3};
+        for (uint16_t cid : kFfeChars) {
+            NimBLECharacteristic* pChar = pSvc->createCharacteristic(
+                NimBLEUUID(cid),
+                NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_NR | NIMBLE_PROPERTY::NOTIFY);
+            pChar->setCallbacks(this);
+        }
         pSvc->start();
     }
     // 2. JBD (0xFF00 / 0xFF01 Notify / 0xFF02 Write)
