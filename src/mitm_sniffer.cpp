@@ -278,35 +278,43 @@ void MitmSniffer::connectToTarget(NimBLEAddress address) {
         charMap.clear();
         remoteToLocalMap.clear();
         
-        std::vector<NimBLERemoteService*>* pServices = pClient->getServices(true);
-        if (pServices != nullptr) {
-            for (auto pSvc : *pServices) {
-                NimBLEUUID svcUUID = pSvc->getUUID();
-                NimBLEService* pLocalSvc = pServer->getServiceByUUID(svcUUID);
-                
-                if (pLocalSvc != nullptr) {
-                    Serial.printf("Found Matching Service: %s\n", svcUUID.toString().c_str());
-                    std::vector<NimBLERemoteCharacteristic*>* pChars = pSvc->getCharacteristics(true);
-                    if (pChars != nullptr) {
-                        for (auto pRemoteChar : *pChars) {
-                            NimBLECharacteristic* pLocalChar = pLocalSvc->getCharacteristic(pRemoteChar->getUUID());
-                            if (pLocalChar != nullptr) {
-                                charMap[pLocalChar] = pRemoteChar;
-                                remoteToLocalMap[pRemoteChar] = pLocalChar;
-                                
-                                Serial.printf("  Mapped Characteristic: %s\n", pRemoteChar->getUUID().toString().c_str());
-                                
-                                if (pRemoteChar->getUUID().equals(NimBLEUUID((uint16_t)0xFFE1)) || targetType != TargetBmsType::JK) {
-                                    if (pRemoteChar->canNotify() || pRemoteChar->canIndicate()) {
-                                        bool isNotify = pRemoteChar->canNotify();
-                                        bool subOk = pRemoteChar->subscribe(isNotify, notifyCallback);
-                                        // Ensure CCCD (0x2902) is explicitly written (NimBLE-Arduino 1.4.x can skip write if descriptor wasn't cached yet)
-                                        NimBLERemoteDescriptor* pDesc = pRemoteChar->getDescriptor(NimBLEUUID((uint16_t)0x2902));
-                                        if (pDesc != nullptr) {
-                                            uint8_t cccd[2] = { static_cast<uint8_t>(isNotify ? 0x01 : 0x02), 0x00 };
-                                            subOk = pDesc->writeValue(cccd, 2, true) || subOk;
+        for (int attempt = 0; attempt < 2 && charMap.empty(); attempt++) {
+            if (attempt > 0) {
+                delay(250);
+            }
+            std::vector<NimBLERemoteService*>* pServices = pClient->getServices(true);
+            if (pServices != nullptr) {
+                for (auto pSvc : *pServices) {
+                    NimBLEUUID svcUUID = pSvc->getUUID();
+                    if (!svcUUID.equals(targetServiceUUID)) {
+                        continue;
+                    }
+                    NimBLEService* pLocalSvc = pServer->getServiceByUUID(svcUUID);
+                    
+                    if (pLocalSvc != nullptr) {
+                        Serial.printf("Found Matching Service: %s\n", svcUUID.toString().c_str());
+                        std::vector<NimBLERemoteCharacteristic*>* pChars = pSvc->getCharacteristics(true);
+                        if (pChars != nullptr) {
+                            for (auto pRemoteChar : *pChars) {
+                                NimBLECharacteristic* pLocalChar = pLocalSvc->getCharacteristic(pRemoteChar->getUUID());
+                                if (pLocalChar != nullptr) {
+                                    charMap[pLocalChar] = pRemoteChar;
+                                    remoteToLocalMap[pRemoteChar] = pLocalChar;
+                                    
+                                    Serial.printf("  Mapped Characteristic: %s\n", pRemoteChar->getUUID().toString().c_str());
+                                    
+                                    if (pRemoteChar->getUUID().equals(NimBLEUUID((uint16_t)0xFFE1)) || targetType != TargetBmsType::JK) {
+                                        if (pRemoteChar->canNotify() || pRemoteChar->canIndicate()) {
+                                            bool isNotify = pRemoteChar->canNotify();
+                                            bool subOk = pRemoteChar->subscribe(isNotify, notifyCallback);
+                                            // Ensure CCCD (0x2902) is explicitly written (NimBLE-Arduino 1.4.x can skip write if descriptor wasn't cached yet)
+                                            NimBLERemoteDescriptor* pDesc = pRemoteChar->getDescriptor(NimBLEUUID((uint16_t)0x2902));
+                                            if (pDesc != nullptr) {
+                                                uint8_t cccd[2] = { static_cast<uint8_t>(isNotify ? 0x01 : 0x02), 0x00 };
+                                                subOk = pDesc->writeValue(cccd, 2, true) || subOk;
+                                            }
+                                            Serial.printf("    Subscribed to %s: %s\n", isNotify ? "Notify" : "Indicate", subOk ? "OK" : "FAIL");
                                         }
-                                        Serial.printf("    Subscribed to %s: %s\n", isNotify ? "Notify" : "Indicate", subOk ? "OK" : "FAIL");
                                     }
                                 }
                             }
@@ -314,6 +322,12 @@ void MitmSniffer::connectToTarget(NimBLEAddress address) {
                     }
                 }
             }
+        }
+        if (charMap.empty()) {
+            Serial.println("[MITM] No matching BMS characteristics mapped; disconnecting.");
+            pClient->disconnect();
+            currentState = scannedDevices.empty() ? MitmState::MENU : MitmState::SELECT_DEVICE;
+            return;
         }
         Serial.println("--- Mapping Complete ---");
         
