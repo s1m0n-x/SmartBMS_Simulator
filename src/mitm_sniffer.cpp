@@ -833,13 +833,18 @@ bool MitmSniffer::connectToTarget(NimBLEAddress address) {
             }
         }
 
+        const char* proxyAdvName = "c3_MITM";
+        switch (targetType) {
+            case TargetBmsType::JBD:  proxyAdvName = "c3_JBD";  break;
+            case TargetBmsType::ANT:  proxyAdvName = "c3_ANT";  break;
+            case TargetBmsType::JK:   proxyAdvName = "c3_jK";   break;
+            case TargetBmsType::DALY: proxyAdvName = "c3_Daly"; break;
+            default: break;
+        }
+
         if (targetType == TargetBmsType::DALY) {
             uint8_t mac[6];
             esp_read_mac(mac, ESP_MAC_BT);
-
-            char devName[30];
-            snprintf(devName, sizeof(devName), "DL-%02X%02X%02X%02X%02X%02X",
-                     mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
 
             std::string mfgData;
             mfgData.reserve(11);
@@ -852,14 +857,13 @@ bool MitmSniffer::connectToTarget(NimBLEAddress address) {
             mfgData += static_cast<char>(0x44); // 'D'
             mfgData += static_cast<char>(0x4C); // 'L'
 
-            NimBLEDevice::setDeviceName(devName);
-            pAdvertising->setName(devName);
+            NimBLEDevice::setDeviceName(proxyAdvName);
+            pAdvertising->setName(proxyAdvName);
             pAdvertising->setManufacturerData(mfgData);
             pAdvertising->addServiceUUID(targetServiceUUID);
         } else {
-            const char* advName = !originalName.empty() ? originalName.c_str() : "PROXY-BMS";
-            NimBLEDevice::setDeviceName(advName);
-            pAdvertising->setName(advName);
+            NimBLEDevice::setDeviceName(proxyAdvName);
+            pAdvertising->setName(proxyAdvName);
             if (!originalMfgData.empty()) {
                 pAdvertising->setManufacturerData(originalMfgData);
             } else if (targetType == TargetBmsType::JK) {
@@ -879,8 +883,8 @@ bool MitmSniffer::connectToTarget(NimBLEAddress address) {
         if (g_api_mode) {
             emitStateJson("connected");
         } else {
-            Serial.printf("Proxy Server is now advertising as '%s'. Waiting for App to connect...\n",
-                          originalName.c_str());
+            Serial.printf("Proxy Server is now advertising as '%s' (target '%s'). Waiting for App to connect...\n",
+                          proxyAdvName, originalName.c_str());
         }
         return true;
     } else {
@@ -899,7 +903,7 @@ void MitmSniffer::setupProxyServer() {
         Serial.println("Initializing BLE Stack...");
     }
 
-    NimBLEDevice::init("PROXY-BMS");
+    NimBLEDevice::init("c3_MITM");
     NimBLEDevice::setPower(ESP_PWR_LVL_P9);
     NimBLEDevice::setSecurityAuth(false, false, false);
     NimBLEDevice::setMTU(255);
