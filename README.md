@@ -92,6 +92,16 @@ esptool.py --chip esp32c3 --baud 921600 write_flash 0x0 SmartBMS_Simulator_v1.0.
 
 ---
 
+## 🤖 AI / MCP Server (`mcp_smartbms/`)
+
+Control all 4 BMS simulators, inject physical BMS probes (`mitm`), and capture/decode BLE packets directly from **Antigravity, Claude Code, Cursor, VS Code Copilot, Windsurf, or Cline** via standard `stdio` MCP:
+
+- **1-Click WebUI Port Handover:** Click **AI / MCP** in the WebUI top-bar to release the USB-CDC port for your AI agent without rebooting, and click **Resume WebUI** when finished (or press the physical **BOOT / `GPIO 9`** button on the ESP32-C3-Zero to exit `api on` mode).
+- **Zero-Config Discovery & Safety:** Auto-detects the ESP32-C3-Zero (`VID:PID 303A:1001`), embeds full protocol guides (`smartbms://guide/full`), and blocks non-read physical BMS writes by default unless explicitly enabled.
+- **Setup & AI Instructions:** See [mcp_smartbms/README.md](mcp_smartbms/README.md) and [mcp_smartbms/AI_PROTOCOL_GUIDE.md](mcp_smartbms/AI_PROTOCOL_GUIDE.md) (`pip install -r mcp_smartbms/requirements.txt`).
+
+---
+
 ## ⚠️ Safety & Disclaimer
 
 This project is an **electronic protocol simulator and diagnostic tool** intended strictly for bench testing, UI/client development, and educational protocol research. It is **not** a battery protection device and must never be wired to live lithium cells or relied upon to protect real battery packs. All product and company names (JBD, Xiaoxiang, ANT, Daly, JK, VESC) are trademarks of their respective holders; this project is an independent open-source interoperability implementation and is not affiliated with or endorsed by those vendors.

@@ -5,7 +5,7 @@
   <meta name="google" content="notranslate" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>SmartBMS Simulator — ESP32-C3-Zero</title>
-  <link rel="stylesheet" href="style.css?v=36" />
+  <link rel="stylesheet" href="style.css?v=37" />
 </head>
 <body>
   <div class="wrap">
@@ -27,6 +27,7 @@
         </div>
         <div class="top-center">
           <button id="btnTopFlash" class="btn sm hidden" data-i18n="topFlashBtn">Flasher</button>
+          <button id="btnMcpMode" class="btn sm mcp-btn hidden" data-i18n="mcpBtn" title="Pause WebSerial and release USB COM port for AI / MCP tools">AI / MCP</button>
           <button id="btnSaveNvs" class="btn sm hidden" data-i18n="saveNvs">Save to NVS</button>
         </div>
         <div class="top-right">
@@ -36,6 +37,12 @@
         </div>
       </div>
     </header>
+
+    <!-- AI / MCP PORT HANDOVER BANNER (SHOWN WHILE WEBSERIAL IS PAUSED FOR MCP) -->
+    <div id="mcpPauseBanner" class="banner mcp-banner hidden">
+      <span id="mcpPauseMsg" data-i18n="mcpPausedBanner">USB port released for AI / MCP — WebSerial is paused so your IDE AI agent can access the ESP32-C3 directly.</span>
+      <button id="btnMcpResume" class="btn sm primary" data-i18n="mcpResumeBtn">Resume WebUI</button>
+    </div>
 
     <!-- VIEW 1: WEB FLASHER (AUTO-SHOWN WHEN OFFLINE OR VIA TOP FLASH BUTTON) -->
     <section id="tab-flasher" class="tab-sec">
@@ -369,7 +376,7 @@
         </div>
         <div id="mitmOut" class="console-out" style="height:260px;"></div>
         <div class="console-in">
-          <input id="mitmIn" type="text" placeholder="1-4 / r / 0 / j / log 0-3 / reboot ..." />
+          <input id="mitmIn" type="text" placeholder="1-4 / r / 0 / j / mitm scan jk / mitm disconnect / log 0-3 ..." />
           <button id="btnMitmSend" class="btn primary sm" data-i18n="send">Send</button>
         </div>
       </div>
@@ -405,6 +412,6 @@
     </div>
   </div>
 
-  <script type="module" src="app.js?v=39"></script>
+  <script type="module" src="app.js?v=40"></script>
 </body>
 </html>

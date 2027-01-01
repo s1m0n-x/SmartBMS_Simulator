@@ -10,6 +10,9 @@ enum class AppMode : uint8_t {
 };
 
 extern uint8_t protocol_log_level;
+extern bool g_api_mode;
+
+void mode_set_api_mode(bool enable, bool emit_ack = true);
 
 AppMode mode_load_from_nvs();
 void mode_save_to_nvs(AppMode m);

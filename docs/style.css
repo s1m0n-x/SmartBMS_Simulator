@@ -411,3 +411,40 @@ input[type="range"] { width: 100%; accent-color: var(--accent); cursor: pointer;
 .modal-actions {
   display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap;
 }
+
+/* AI / MCP Port-Release Toggle & Pause State */
+.mcp-btn.active {
+  border-color: #38bdf8;
+  background: rgba(56, 189, 248, 0.16);
+  color: #38bdf8;
+  font-weight: 700;
+  box-shadow: 0 0 12px rgba(56, 189, 248, 0.25);
+}
+.pill.mcp {
+  border-color: rgba(56, 189, 248, 0.55);
+  background: rgba(56, 189, 248, 0.10);
+  color: #38bdf8;
+}
+.pill.mcp .dot {
+  background: #38bdf8;
+  box-shadow: 0 0 8px #38bdf8;
+}
+.mcp-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  border-left: 3px solid #38bdf8;
+  background: rgba(56, 189, 248, 0.08);
+  color: var(--text);
+}
+.mcp-banner.busy {
+  border-left-color: var(--warn);
+  background: rgba(245, 158, 61, 0.10);
+}
+.mcp-paused-dim {
+  opacity: 0.56;
+  pointer-events: none;
+  user-select: none;
+}
