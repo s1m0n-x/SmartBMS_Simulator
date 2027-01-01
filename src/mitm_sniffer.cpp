@@ -783,7 +783,7 @@ bool MitmSniffer::connectToTarget(NimBLEAddress address) {
 
     if (pClient->connect(address)) {
         if (!g_api_mode) {
-            Serial.println("Connected to physical BMS!");
+            Serial.printf("Connected to physical BMS! (MTU: %u)\n", pClient->getMTU());
             Serial.println("--- Mapping Physical BMS GATT Table ---");
         }
         charMap.clear();
@@ -820,12 +820,20 @@ bool MitmSniffer::connectToTarget(NimBLEAddress address) {
                                                   pRemoteChar->canIndicate() ? 1 : 0);
                                 }
 
-                                if (pRemoteChar->canNotify()) {
-                                    pRemoteChar->subscribe(true, notifyCallback);
-                                    if (!g_api_mode) Serial.println("    Subscribed to Notify");
-                                } else if (pRemoteChar->canIndicate()) {
-                                    pRemoteChar->subscribe(false, notifyCallback);
-                                    if (!g_api_mode) Serial.println("    Subscribed to Indicate");
+                                if (pRemoteChar->getUUID().equals(NimBLEUUID((uint16_t)0xFFE1)) || targetType != TargetBmsType::JK) {
+                                    if (pRemoteChar->canNotify() || pRemoteChar->canIndicate()) {
+                                        bool isNotify = pRemoteChar->canNotify();
+                                        bool subOk = pRemoteChar->subscribe(isNotify, notifyCallback);
+                                        // Ensure CCCD (0x2902) is explicitly written (NimBLE-Arduino 1.4.x can skip write if descriptor wasn't cached yet)
+                                        NimBLERemoteDescriptor* pDesc = pRemoteChar->getDescriptor(NimBLEUUID((uint16_t)0x2902));
+                                        if (pDesc != nullptr) {
+                                            uint8_t cccd[2] = { static_cast<uint8_t>(isNotify ? 0x01 : 0x02), 0x00 };
+                                            subOk = pDesc->writeValue(cccd, 2, true) || subOk;
+                                        }
+                                        if (!g_api_mode) {
+                                            Serial.printf("    Subscribed to %s: %s\n", isNotify ? "Notify" : "Indicate", subOk ? "OK" : "FAIL");
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -927,7 +935,7 @@ void MitmSniffer::setupProxyServer() {
     NimBLEDevice::init("c3_MITM");
     NimBLEDevice::setPower(ESP_PWR_LVL_P9);
     NimBLEDevice::setSecurityAuth(false, false, false);
-    NimBLEDevice::setMTU(255);
+    NimBLEDevice::setMTU(517);
 
     pServer = NimBLEDevice::createServer();
     pServer->setCallbacks(this);
