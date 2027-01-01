@@ -295,6 +295,7 @@
   };
 
   let mitmDevices = [];
+  let mitmSelectedIdx = null;
   let mitmJkHack = false;
   let isSwitchingMode = false;
   let lastPortInfo = null;
@@ -367,7 +368,7 @@
       out.scrollTop = out.scrollHeight;
     });
     // Parse MITM scan results: "[0] Name (AA:BB:CC:DD:EE:FF) RSSI: -55" or "0: Name ..."
-    if (txt.includes("Scanning for")) { mitmDevices = []; renderMitmDevices(); }
+    if (txt.includes("Scanning for")) { mitmDevices = []; mitmSelectedIdx = null; renderMitmDevices(); }
     const m = txt.match(/^\s*\[?(\d+)\]?[:\s]+(.+?)\s*\(([0-9A-Fa-f:]{17})\)/);
     if (m) {
       mitmDevices.push({ idx: m[1], name: m[2].trim(), mac: m[3] });
@@ -385,9 +386,14 @@
     box.innerHTML = "";
     mitmDevices.forEach((d) => {
       const b = document.createElement("button");
-      b.className = "btn sm primary";
-      b.textContent = `[${d.idx}] ${d.name} (${d.mac})`;
-      b.addEventListener("click", () => sendCmd(String(d.idx)));
+      const isSelected = mitmSelectedIdx === String(d.idx);
+      b.className = "btn sm" + (isSelected ? " active" : "");
+      b.textContent = (isSelected ? "● " : "") + `[${d.idx}] ${d.name} (${d.mac})`;
+      b.addEventListener("click", () => {
+        mitmSelectedIdx = String(d.idx);
+        renderMitmDevices();
+        sendCmd(String(d.idx));
+      });
       box.appendChild(b);
     });
   }
@@ -1378,13 +1384,13 @@
   document.querySelectorAll("[data-mitm-type]").forEach((btn) => {
     btn.addEventListener("click", () => {
       document.querySelectorAll("[data-mitm-type]").forEach((x) => x.classList.toggle("active", x === btn));
-      mitmDevices = []; renderMitmDevices();
+      mitmDevices = []; mitmSelectedIdx = null; renderMitmDevices();
       sendCmd(btn.dataset.mitmType);
     });
   });
-  $("btnMitmRescan").addEventListener("click", () => { mitmDevices = []; renderMitmDevices(); sendCmd("r"); });
+  $("btnMitmRescan").addEventListener("click", () => { mitmDevices = []; mitmSelectedIdx = null; renderMitmDevices(); sendCmd("r"); });
   $("btnMitmHelp").addEventListener("click", () => sendCmd("help"));
-  $("btnMitmReboot").addEventListener("click", () => { mitmDevices = []; renderMitmDevices(); sendCmd("reboot"); });
+  $("btnMitmReboot").addEventListener("click", () => { mitmDevices = []; mitmSelectedIdx = null; renderMitmDevices(); sendCmd("reboot"); });
   $("btnMitmClear").addEventListener("click", () => { $("mitmOut").textContent = ""; });
   $("btnJkHack").addEventListener("click", () => { sendCmd("j"); setTimeout(() => sendCmd("json"), 150); });
   $("mitmLogGroup").addEventListener("click", (e) => {
