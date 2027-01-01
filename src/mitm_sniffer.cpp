@@ -862,12 +862,12 @@ bool MitmSniffer::connectToTarget(NimBLEAddress address) {
             }
         }
 
-        const char* proxyAdvName = "c3_MITM";
+        const char* proxyAdvName = "MITM-c3";
         switch (targetType) {
-            case TargetBmsType::JBD:  proxyAdvName = "c3_JBD";  break;
-            case TargetBmsType::ANT:  proxyAdvName = "c3_ANT";  break;
-            case TargetBmsType::JK:   proxyAdvName = "c3_jK";   break;
-            case TargetBmsType::DALY: proxyAdvName = "c3_Daly"; break;
+            case TargetBmsType::JBD:  proxyAdvName = "JBD-c3";  break;
+            case TargetBmsType::ANT:  proxyAdvName = "ant-c3";  break;
+            case TargetBmsType::JK:   proxyAdvName = "jK-c3";   break;
+            case TargetBmsType::DALY: proxyAdvName = "DL-c3";   break;
             default: break;
         }
 
@@ -932,7 +932,7 @@ void MitmSniffer::setupProxyServer() {
         Serial.println("Initializing BLE Stack...");
     }
 
-    NimBLEDevice::init("c3_MITM");
+    NimBLEDevice::init("MITM-c3");
     NimBLEDevice::setPower(ESP_PWR_LVL_P9);
     NimBLEDevice::setSecurityAuth(false, false, false);
     NimBLEDevice::setMTU(517);
