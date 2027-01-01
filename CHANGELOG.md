@@ -6,6 +6,7 @@ All notable changes to **SmartBMS_Simulator** are documented in this file.
 
 ### Added
 - **AI & MCP Integration:** Added a Python MCP server (`mcp_smartbms/`) for automated BMS testing and live BLE analysis, plus a 1-click **AI / MCP** button in the WebUI to cleanly release and reconnect the USB port.
+- **JK & Daly Protocol Switches:** Added protocol selectors in the WebUI & CLI for **JK** (**Modern (v5 / v6)** by default vs. **Legacy**) and **Daly** (**Auto (Dual)** by default, **Modbus V2**, **Classic V1**).
 
 ### Improved & Fixed
 - **JK Smart BMS Promoted to Stable (`jK-vBMS`):** Verified with official JK BMS apps (v5 & v6) as well as both older (`JK02_24S`) and newer (`JK02_32S`) JK BLE BMS generations.

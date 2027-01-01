@@ -20,6 +20,12 @@ enum DalyChemistryPreset {
     DALY_CHEMISTRY_LTO = 2
 };
 
+enum DalyProtocolMode : uint8_t {
+    DALY_PROTO_AUTO    = 0,
+    DALY_PROTO_MODBUS  = 1,
+    DALY_PROTO_CLASSIC = 2
+};
+
 class DalyBMSSimulator {
 public:
     DalyBMSSimulator();
@@ -96,6 +102,7 @@ public:
     uint16_t holding_registers[1024];
 
     uint8_t active_chem = 0; // 0=Li-Ion, 1=LFP, 2=LTO
+    uint8_t protocol_mode = DALY_PROTO_AUTO;
     uint8_t cell_count;
     uint8_t ntc_count = 2; // Pack NTC count (0..4)
     int32_t current_ma;

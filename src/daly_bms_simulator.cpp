@@ -642,8 +642,10 @@ size_t DalyBMSSimulator::processRequest(const uint8_t* req_buf, size_t req_len, 
     
     uint8_t header = req_buf[0];
     if (header == DALY_HEADER_A5) {
+        if (protocol_mode == DALY_PROTO_MODBUS) return 0;
         return processA5Request(req_buf, req_len, resp_buf, max_resp_len);
     } else if (header == DALY_HEADER_D2_REQ || header == DALY_HEADER_P81_REQ) {
+        if (protocol_mode == DALY_PROTO_CLASSIC) return 0;
         return processModbusRequest(req_buf, req_len, resp_buf, max_resp_len);
     }
     
@@ -1374,7 +1376,9 @@ void DalyBMSSimulator::loadSettingsFromNVS() {
     ntc_count = (st->ntc_count <= 4) ? st->ntc_count : 2;
     soc_override_active = (st->soc_override_active != 0);
     bal_force_on = (st->bal_force_on != 0);
-    auto_protect_enabled = (st->reserved == 0);
+    auto_protect_enabled = ((st->reserved & 0x01) == 0);
+    uint8_t pm = (uint8_t)((st->reserved >> 1) & 0x03);
+    protocol_mode = (pm <= DALY_PROTO_CLASSIC) ? pm : DALY_PROTO_AUTO;
     bal_duration_s = (st->bal_duration_s >= 5 && st->bal_duration_s <= 3600) ? st->bal_duration_s : 45;
     current_ma = st->current_ma;
     nominal_capacity_mah = (st->nominal_capacity_mah > 0) ? st->nominal_capacity_mah : 25000;
@@ -1408,7 +1412,7 @@ void DalyBMSSimulator::saveSettingsToNVS() {
     st->ntc_count = ntc_count;
     st->soc_override_active = soc_override_active ? 1 : 0;
     st->bal_force_on = bal_force_on ? 1 : 0;
-    st->reserved = auto_protect_enabled ? 0 : 1;
+    st->reserved = (uint8_t)((auto_protect_enabled ? 0 : 1) | ((protocol_mode & 0x03) << 1));
     st->bal_duration_s = bal_duration_s;
     st->current_ma = current_ma;
     st->nominal_capacity_mah = nominal_capacity_mah;

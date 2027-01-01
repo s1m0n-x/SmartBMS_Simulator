@@ -301,7 +301,7 @@
   let state = {
     bms: "jbd", cells: [], v: 0, i: 0, soc: 85, cap: 25, chem: 0,
     tmos: 20, temps: [25, 30], chg: 1, dsg: 1, bal: 0, balsim: 0,
-    baltime: 45, balrem: 0, balmask: 0, log: 1, autoprot: 1, alarm: 0n, warn: 0n,
+    baltime: 45, balrem: 0, balmask: 0, log: 1, autoprot: 1, jkproto: 0, dalyproto: 0, alarm: 0n, warn: 0n,
     cycles: 42, errcnt: []
   };
 
@@ -938,6 +938,8 @@
       state.balmask = Number(parseBigHex(d.balmask || "0x0"));
       if (d.log !== undefined) state.log = Number(d.log);
       if (d.autoprot !== undefined) state.autoprot = d.autoprot ? 1 : 0;
+      if (d.jkproto !== undefined) state.jkproto = Number(d.jkproto);
+      if (d.dalyproto !== undefined) state.dalyproto = Number(d.dalyproto);
       if (d.name !== undefined) state.name = String(d.name);
       state.alarm = parseBigHex(d.alarm);
       state.warn = parseBigHex(d.warn);
@@ -1060,6 +1062,20 @@
 
   function renderChemLabels() {
     const cfg = CHEM_LABELS[state.bms] || CHEM_LABELS.jbd;
+    const jpBox = $("jkProtoBox");
+    if (jpBox) {
+      jpBox.style.display = state.bms === "jk" ? "" : "none";
+      jpBox.querySelectorAll("[data-jkproto]").forEach((b) => {
+        b.classList.toggle("active", Number(b.dataset.jkproto) === Number(state.jkproto));
+      });
+    }
+    const dpBox = $("dalyProtoBox");
+    if (dpBox) {
+      dpBox.style.display = state.bms === "daly" ? "" : "none";
+      dpBox.querySelectorAll("[data-dalyproto]").forEach((b) => {
+        b.classList.toggle("active", Number(b.dataset.dalyproto) === Number(state.dalyproto));
+      });
+    }
     const titleEl = $("lblChemPresets");
     if (titleEl) {
       titleEl.textContent = "Chemistry";
@@ -1268,7 +1284,27 @@
     setTimeout(() => sendCmd("json"), 150);
   });
   $("btnClearLog").addEventListener("click", () => { $("consoleOut").textContent = ""; });
+  document.querySelectorAll("[data-jkproto]").forEach((b) => {
+    b.addEventListener("click", () => {
+      const p = Number(b.dataset.jkproto);
+      const arg = p === 1 ? "legacy" : "modern";
+      state.jkproto = p;
+      document.querySelectorAll("[data-jkproto]").forEach((x) => x.classList.toggle("active", x === b));
+      sendCmd(`set jkproto ${arg}`);
+      setTimeout(() => sendCmd("json"), 150);
+    });
+  });
 
+  document.querySelectorAll("[data-dalyproto]").forEach((b) => {
+    b.addEventListener("click", () => {
+      const p = Number(b.dataset.dalyproto);
+      const arg = p === 1 ? "modbus" : p === 2 ? "classic" : "auto";
+      state.dalyproto = p;
+      document.querySelectorAll("[data-dalyproto]").forEach((x) => x.classList.toggle("active", x === b));
+      sendCmd(`set dalyproto ${arg}`);
+      setTimeout(() => sendCmd("json"), 150);
+    });
+  });
   $("slVcell").addEventListener("input", (e) => { $("inVcell").value = Number(e.target.value).toFixed(2); });
   $("slVcell").addEventListener("change", (e) => {
     const v = Number(e.target.value).toFixed(3);

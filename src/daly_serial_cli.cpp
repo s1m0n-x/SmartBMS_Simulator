@@ -184,7 +184,7 @@ void DalySerialCLI::printJson() {
         Serial.printf("%.1f", dalyBmsSim.getPackTemp(i));
     }
     uint64_t prot = dalyBmsSim.getProtections();
-    Serial.printf("],\"chg\":%d,\"dsg\":%d,\"bal\":%d,\"balsim\":%d,\"baltime\":%u,\"balrem\":%u,\"balmask\":\"0x%08lX\",\"log\":%u,\"autoprot\":%d,\"name\":\"DL-vBMS\",\"alarm\":\"0x%08lX%08lX\",\"warn\":\"0x0\",\"cycles\":%u,\"errcnt\":[]}\n",
+    Serial.printf("],\"chg\":%d,\"dsg\":%d,\"bal\":%d,\"balsim\":%d,\"baltime\":%u,\"balrem\":%u,\"balmask\":\"0x%08lX\",\"log\":%u,\"autoprot\":%d,\"dalyproto\":%u,\"name\":\"DL-vBMS\",\"alarm\":\"0x%08lX%08lX\",\"warn\":\"0x0\",\"cycles\":%u,\"errcnt\":[]}\n",
         dalyBmsSim.isChgMosActive() ? 1 : 0, dalyBmsSim.isDsgMosActive() ? 1 : 0,
         (dalyBmsSim.bal_status > 0 || dalyBmsSim.readRegister(0x0034)) ? 1 : 0, dalyBmsSim.balsim_active ? 1 : 0,
         (unsigned)dalyBmsSim.bal_duration_s,
@@ -192,6 +192,7 @@ void DalySerialCLI::printJson() {
         (unsigned long)(dalyBmsSim.bal_status & 0xFFFFFFFFULL),
         (unsigned)protocol_log_level,
         dalyBmsSim.auto_protect_enabled ? 1 : 0,
+        (unsigned)dalyBmsSim.protocol_mode,
         (unsigned long)(prot >> 32), (unsigned long)(prot & 0xFFFFFFFFULL),
         (unsigned)dalyBmsSim.readRegister(0x0033));
 }
@@ -370,6 +371,22 @@ void DalySerialCLI::parseAndExecuteInner(char* cmd_line) {
             dalyBmsSim.writeRegister(0x0110, (uint16_t)(tot_mah & 0xFFFF));
             dalyBmsSim.updateCalculatedFields();
             Serial.printf("[CLI] Cycles set to %u\n", (unsigned)cyc);
+        } else if (strcasecmp(arg1, "dalyproto") == 0 && parsed >= 3) {
+            if (strcasecmp(arg2, "auto") == 0 || strcasecmp(arg2, "dual") == 0 || strcmp(arg2, "0") == 0) {
+                dalyBmsSim.protocol_mode = DALY_PROTO_AUTO;
+            } else if (strcasecmp(arg2, "modbus") == 0 || strcasecmp(arg2, "v2") == 0 || strcmp(arg2, "1") == 0) {
+                dalyBmsSim.protocol_mode = DALY_PROTO_MODBUS;
+            } else if (strcasecmp(arg2, "classic") == 0 || strcasecmp(arg2, "v1") == 0 || strcasecmp(arg2, "a5") == 0 || strcmp(arg2, "2") == 0) {
+                dalyBmsSim.protocol_mode = DALY_PROTO_CLASSIC;
+            } else {
+                Serial.println("[CLI] Usage: set dalyproto <auto|modbus|classic>");
+                return;
+            }
+            dalyBmsSim.markSettingsDirty();
+            const char* pName = (dalyBmsSim.protocol_mode == DALY_PROTO_MODBUS) ? "Modbus V2"
+                              : (dalyBmsSim.protocol_mode == DALY_PROTO_CLASSIC) ? "Classic V1 (A5)"
+                              : "Auto (Dual)";
+            Serial.printf("[CLI] Daly protocol set to: %s\n", pName);
         } else if (strcasecmp(arg1, "errcnt") == 0) {
             Serial.println("[CLI] Note: Daly protocol only supports cycle counter ('set cycles <N>').");
         } else {

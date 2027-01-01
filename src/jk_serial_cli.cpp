@@ -66,6 +66,7 @@ void SerialCLI::printHelp() {
     Serial.println("  set cycles <N>     : Set cycle count (0-65535, saved to NVS)");
     Serial.println("  set tempnum <N>    : Set number of temperature sensors (0-4)");
     Serial.println("  set temp <mos|t1..>: Set temperature for specific sensor");
+    Serial.println("  set jkproto <mode> : Switch JK protocol (modern | legacy)");
     Serial.println("  test alarmbit      : Show JK alarm test instructions");
     Serial.println("  test balsim        : Toggle balance simulation");
     Serial.println("  log <off|on|all>   : 'off'=silent, 'on'=normal(no spam), 'all'=verbose");
@@ -146,7 +147,7 @@ void SerialCLI::printJson() {
         if (i > 1) Serial.print(',');
         Serial.printf("%.1f", bmsSim.getPackTemp(i));
     }
-    Serial.printf("],\"chg\":%d,\"dsg\":%d,\"bal\":%d,\"balsim\":%d,\"baltime\":%u,\"balrem\":%u,\"balmask\":\"0x%08lX\",\"log\":%u,\"autoprot\":%d,\"name\":\"jK-vBMS\",\"alarm\":\"0x%08lX\",\"warn\":\"0x0\",\"cycles\":%lu,\"errcnt\":[]}\n",
+    Serial.printf("],\"chg\":%d,\"dsg\":%d,\"bal\":%d,\"balsim\":%d,\"baltime\":%u,\"balrem\":%u,\"balmask\":\"0x%08lX\",\"log\":%u,\"autoprot\":%d,\"jkproto\":%u,\"name\":\"jK-vBMS\",\"alarm\":\"0x%08lX\",\"warn\":\"0x0\",\"cycles\":%lu,\"errcnt\":[]}\n",
         bmsSim.isChgMosActive() ? 1 : 0, bmsSim.isDsgMosActive() ? 1 : 0,
         (bmsSim.balancer_status != 0 || bmsSim.isBalancerEnabled()) ? 1 : 0, bmsSim.balsim_active ? 1 : 0,
         (unsigned)bmsSim.bal_duration_s,
@@ -154,6 +155,7 @@ void SerialCLI::printJson() {
         (unsigned long)bmsSim.bal_status_mask,
         (unsigned)protocol_log_level,
         bmsSim.auto_protect_enabled ? 1 : 0,
+        (bmsSim.protocol_version == PROTOCOL_LEGACY_4E57) ? 1U : 0U,
         (unsigned long)bmsSim.getProtections(),
         (unsigned long)bmsSim.cycle_count);
 }
@@ -277,6 +279,19 @@ void SerialCLI::parseAndExecute(char* cmd_line) {
             bmsSim.cycle_count = cyc;
             bmsSim.updateCalculatedFields();
             Serial.printf("[CLI] Cycles set to %lu\n", (unsigned long)cyc);
+        } else if (strcasecmp(arg1, "jkproto") == 0 && num_tok >= 3) {
+            if (strcasecmp(arg2, "modern") == 0 || strcasecmp(arg2, "24s") == 0 || strcasecmp(arg2, "32s") == 0 || strcmp(arg2, "0") == 0) {
+                bmsSim.protocol_version = (bmsSim.getCellCount() > 24) ? PROTOCOL_JK02_32S : PROTOCOL_JK02_24S;
+            } else if (strcasecmp(arg2, "legacy") == 0 || strcasecmp(arg2, "4e57") == 0 || strcmp(arg2, "1") == 0 || strcmp(arg2, "2") == 0) {
+                bmsSim.protocol_version = PROTOCOL_LEGACY_4E57;
+            } else {
+                Serial.println("[CLI] Usage: set jkproto <modern|legacy>");
+                return;
+            }
+            bmsSim.setStreamingActive(false);
+            bmsSim.markSettingsDirty();
+            Serial.printf("[CLI] JK protocol set to: %s\n",
+                          (bmsSim.protocol_version == PROTOCOL_LEGACY_4E57) ? "Legacy (4E 57)" : "Modern (AA 55)");
         } else if (strcasecmp(arg1, "errcnt") == 0) {
             Serial.println("[CLI] Note: JK protocol only supports cycle counter ('set cycles <N>').");
         } else {

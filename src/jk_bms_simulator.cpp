@@ -448,7 +448,8 @@ size_t JKBMSSimulator::buildSettingsFrame(uint8_t* out_buf, size_t max_len, uint
 }
 
 size_t JKBMSSimulator::buildCellInfoFrame(uint8_t* out_buf, size_t max_len, uint8_t seq_num) {
-    size_t frame_len = (protocol_version == PROTOCOL_JK02_32S) ? 320 : 300;
+    bool is_32s = (protocol_version == PROTOCOL_JK02_32S) || (cell_count > 24);
+    size_t frame_len = is_32s ? 320 : 300;
     if (max_len < frame_len) return 0;
 
     memset(out_buf, 0, frame_len);
@@ -460,7 +461,7 @@ size_t JKBMSSimulator::buildCellInfoFrame(uint8_t* out_buf, size_t max_len, uint
     out_buf[4] = 0x02; // Record Type: Cell Info Telemetry
     out_buf[5] = (seq_num != 0) ? seq_num : frame_counter++;
 
-    if (protocol_version == PROTOCOL_JK02_32S) {
+    if (is_32s) {
         // Offsets according to JK02_32S Specification
         // Cell Voltages 1..32 (Bytes 6..69)
         uint16_t total_v_sum = 0;
@@ -717,7 +718,136 @@ size_t JKBMSSimulator::buildLogbookFrame(uint8_t* out_buf, size_t max_len, uint8
     return frame_len;
 }
 
+size_t JKBMSSimulator::buildLegacy4E57Frame(uint8_t* out_buf, size_t max_len) {
+    if (max_len < 160) return 0;
+    size_t pos = 0;
+    // Legacy 0x4E 0x57 header (bytes 2..3 filled with frame_len = total_len - 2)
+    out_buf[pos++] = 0x4E;
+    out_buf[pos++] = 0x57;
+    out_buf[pos++] = 0x00;
+    out_buf[pos++] = 0x00;
+    // Terminal ID (4B), Command 0x06, Source 0x01 (BMS), Transport 0x00
+    out_buf[pos++] = 0x00; out_buf[pos++] = 0x00; out_buf[pos++] = 0x00; out_buf[pos++] = 0x00;
+    out_buf[pos++] = 0x06;
+    out_buf[pos++] = 0x01;
+    out_buf[pos++] = 0x00;
+
+    // Tag 0x79: Cell voltages (1 byte len = cell_count * 3, then [idx, mv_hi, mv_lo])
+    uint8_t nCells = (cell_count > 32) ? 32 : cell_count;
+    out_buf[pos++] = 0x79;
+    out_buf[pos++] = (uint8_t)(nCells * 3);
+    for (uint8_t i = 0; i < nCells; i++) {
+        uint16_t mv = cell_voltages_mv[i];
+        out_buf[pos++] = (uint8_t)(i + 1);
+        out_buf[pos++] = (uint8_t)((mv >> 8) & 0xFF);
+        out_buf[pos++] = (uint8_t)(mv & 0xFF);
+    }
+
+    // Tag 0x80: MOS Temp (int16 BE °C)
+    int16_t t_mos_c = (int16_t)(mos_temp_deci_c / 10);
+    out_buf[pos++] = 0x80;
+    out_buf[pos++] = (uint8_t)((t_mos_c >> 8) & 0xFF);
+    out_buf[pos++] = (uint8_t)(t_mos_c & 0xFF);
+
+    // Tag 0x81 / 0x82: Temp T1, T2 (int16 BE °C)
+    int16_t t1_c = (int16_t)(pack_temps_deci_c[0] / 10);
+    int16_t t2_c = (int16_t)(pack_temps_deci_c[1] / 10);
+    out_buf[pos++] = 0x81;
+    out_buf[pos++] = (uint8_t)((t1_c >> 8) & 0xFF);
+    out_buf[pos++] = (uint8_t)(t1_c & 0xFF);
+    out_buf[pos++] = 0x82;
+    out_buf[pos++] = (uint8_t)((t2_c >> 8) & 0xFF);
+    out_buf[pos++] = (uint8_t)(t2_c & 0xFF);
+
+    // Tag 0x83: Total Voltage (uint16 BE 0.01 V)
+    uint16_t v_centi = (uint16_t)(getTotalVoltage() * 100.0f + 0.5f);
+    out_buf[pos++] = 0x83;
+    out_buf[pos++] = (uint8_t)((v_centi >> 8) & 0xFF);
+    out_buf[pos++] = (uint8_t)(v_centi & 0xFF);
+
+    // Tag 0x84: Current (uint16 BE 0.01 A, bit 15 = is_charging)
+    uint16_t cur_centi = (uint16_t)(abs(current_ma) / 10);
+    if (current_ma > 0) cur_centi |= 0x8000;
+    out_buf[pos++] = 0x84;
+    out_buf[pos++] = (uint8_t)((cur_centi >> 8) & 0xFF);
+    out_buf[pos++] = (uint8_t)(cur_centi & 0xFF);
+
+    // Tag 0x85: SOC (%)
+    out_buf[pos++] = 0x85;
+    out_buf[pos++] = soc;
+
+    // Tag 0x86: Temp sensor count
+    out_buf[pos++] = 0x86;
+    out_buf[pos++] = ntc_count;
+
+    // Tag 0x87: Cycle count (uint16 BE)
+    uint16_t cyc16 = (cycle_count > 65535) ? 65535 : (uint16_t)cycle_count;
+    out_buf[pos++] = 0x87;
+    out_buf[pos++] = (uint8_t)((cyc16 >> 8) & 0xFF);
+    out_buf[pos++] = (uint8_t)(cyc16 & 0xFF);
+
+    // Tag 0x89: Nominal Capacity (uint32 BE mAh)
+    out_buf[pos++] = 0x89;
+    out_buf[pos++] = (uint8_t)((nominal_capacity_mah >> 24) & 0xFF);
+    out_buf[pos++] = (uint8_t)((nominal_capacity_mah >> 16) & 0xFF);
+    out_buf[pos++] = (uint8_t)((nominal_capacity_mah >> 8) & 0xFF);
+    out_buf[pos++] = (uint8_t)(nominal_capacity_mah & 0xFF);
+
+    // Tag 0x8A: Total cell count (uint16 BE)
+    out_buf[pos++] = 0x8A;
+    out_buf[pos++] = 0x00;
+    out_buf[pos++] = nCells;
+
+    // Tag 0x8B: Warnings (uint16 BE)
+    uint16_t warn16 = (uint16_t)(protection_mask & 0xFFFF);
+    out_buf[pos++] = 0x8B;
+    out_buf[pos++] = (uint8_t)((warn16 >> 8) & 0xFF);
+    out_buf[pos++] = (uint8_t)(warn16 & 0xFF);
+
+    // Tag 0x8C: Status (bit 0 = Charge MOS, bit 1 = Discharge MOS, bit 2 = Balance)
+    uint16_t st16 = 0;
+    if (isChgMosActive()) st16 |= 0x0001;
+    if (isDsgMosActive()) st16 |= 0x0002;
+    if (balancer_status != 0 || isBalancerEnabled()) st16 |= 0x0004;
+    out_buf[pos++] = 0x8C;
+    out_buf[pos++] = (uint8_t)((st16 >> 8) & 0xFF);
+    out_buf[pos++] = (uint8_t)(st16 & 0xFF);
+
+    // Fill length field (total_len - 2, including 4-byte checksum at end)
+    uint16_t frame_len = (uint16_t)(pos + 4 - 2);
+    out_buf[2] = (uint8_t)((frame_len >> 8) & 0xFF);
+    out_buf[3] = (uint8_t)(frame_len & 0xFF);
+
+    // 4-byte big-endian additive checksum
+    uint32_t sum = 0;
+    for (size_t i = 0; i < pos; i++) sum += out_buf[i];
+    out_buf[pos++] = (uint8_t)((sum >> 24) & 0xFF);
+    out_buf[pos++] = (uint8_t)((sum >> 16) & 0xFF);
+    out_buf[pos++] = (uint8_t)((sum >> 8) & 0xFF);
+    out_buf[pos++] = (uint8_t)(sum & 0xFF);
+    return pos;
+}
+
 bool JKBMSSimulator::processInboundCommand(const uint8_t* cmd_data, size_t len, uint8_t* resp_buf, size_t& resp_len, uint8_t& resp_record_type) {
+    // Legacy 0x4E 0x57 protocol handling (when legacy mode is active)
+    if (len >= 21 && cmd_data[0] == 0x4E && cmd_data[1] == 0x57) {
+        if (protocol_version != PROTOCOL_LEGACY_4E57) {
+            return false;
+        }
+        uint32_t calc = 0;
+        for (size_t i = 0; i < len - 4; i++) calc += cmd_data[i];
+        uint32_t pktSum = ((uint32_t)cmd_data[len - 4] << 24) | ((uint32_t)cmd_data[len - 3] << 16) |
+                          ((uint32_t)cmd_data[len - 2] << 8)  | (uint32_t)cmd_data[len - 1];
+        if (calc != pktSum) return false;
+        statusLed.triggerActivity(0xFFFF00, 150);
+        resp_record_type = 0x4E;
+        resp_len = buildLegacy4E57Frame(resp_buf, 512);
+        return resp_len > 0;
+    }
+
+    if (protocol_version == PROTOCOL_LEGACY_4E57) {
+        return false;
+    }
     if (len < 20) return false;
 
     // Header check
@@ -906,7 +1036,10 @@ void JKBMSSimulator::loadSettingsFromNVS() {
     discharge_mos_enabled = (st.discharge_mos_enabled != 0);
     balancer_enabled = (st.balancer_enabled != 0);
     bal_force_on = (st.bal_force_on != 0);
-    auto_protect_enabled = (st.reserved == 0);
+    auto_protect_enabled = ((st.reserved & 0x01) == 0);
+    uint8_t encProto = (uint8_t)((st.reserved >> 1) & 0x03);
+    uint8_t decProto = (uint8_t)(encProto ^ 1); // 00 -> 1 (JK02_24S default, backward-compatible)
+    protocol_version = (decProto <= 2) ? (JKProtocolVersion)decProto : PROTOCOL_JK02_24S;
     bal_duration_s = (st.bal_duration_s >= 5 && st.bal_duration_s <= 3600) ? st.bal_duration_s : 45;
 
     memcpy(cell_voltages_mv, st.cell_voltages_mv, sizeof(cell_voltages_mv));
@@ -972,7 +1105,8 @@ void JKBMSSimulator::saveSettingsToNVS() {
     st.discharge_mos_enabled = discharge_mos_enabled ? 1 : 0;
     st.balancer_enabled = balancer_enabled ? 1 : 0;
     st.bal_force_on = bal_force_on ? 1 : 0;
-    st.reserved = auto_protect_enabled ? 0 : 1;
+    uint8_t encProto = (uint8_t)(((uint8_t)protocol_version) ^ 1) & 0x03;
+    st.reserved = (uint8_t)((auto_protect_enabled ? 0 : 1) | (encProto << 1));
     st.bal_duration_s = bal_duration_s;
 
     const uint16_t* cells_src = balsim_has_backup ? cell_voltages_backup_mv : cell_voltages_mv;
@@ -1025,6 +1159,7 @@ void JKBMSSimulator::clearSettingsFromNVS() {
 }
 
 void JKBMSSimulator::resetToDefaults(JKChemistryPreset chemistry) {
+    protocol_version = PROTOCOL_JK02_24S;
     cell_count = 16;
     ntc_count = 2;
     current_ma = 0;

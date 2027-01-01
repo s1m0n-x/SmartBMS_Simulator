@@ -4,8 +4,9 @@
 #include <Arduino.h>
 
 enum JKProtocolVersion {
-    PROTOCOL_JK02_32S = 0,
-    PROTOCOL_JK02_24S = 1
+    PROTOCOL_JK02_32S    = 0,
+    PROTOCOL_JK02_24S    = 1,
+    PROTOCOL_LEGACY_4E57 = 2
 };
 
 enum JKChemistryPreset {
@@ -49,6 +50,7 @@ public:
     size_t buildDeviceInfoFrame(uint8_t* out_buf, size_t max_len, const uint8_t* payload_10b = nullptr, uint8_t seq_num = 0);
     size_t buildSettingsFrame(uint8_t* out_buf, size_t max_len, uint8_t seq_num = 0);
     size_t buildCellInfoFrame(uint8_t* out_buf, size_t max_len, uint8_t seq_num = 0);
+    size_t buildLegacy4E57Frame(uint8_t* out_buf, size_t max_len);
     size_t buildLogbookFrame(uint8_t* out_buf, size_t max_len, uint8_t seq_num = 0);
 
     // Inbound Command Handler (20-byte host commands)

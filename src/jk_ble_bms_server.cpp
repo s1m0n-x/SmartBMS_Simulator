@@ -127,7 +127,8 @@ void BLEBMSServer::onWrite(NimBLECharacteristic* pCharacteristic) {
             last_telemetry_stream_ms = 0;
 
             // If initial Device Info (0x97), schedule Auth Success notification (0xC8) matching real hardware capture
-            if (rxLen >= 5 && rxData[4] == 0x97) {
+            if (rxLen >= 5 && rxData[0] == 0xAA && rxData[1] == 0x55 &&
+                rxData[2] == 0x90 && rxData[3] == 0xEB && rxData[4] == 0x97) {
                 pending_auth_ack = true;
                 auth_ack_timer_ms = millis();
             }
@@ -225,7 +226,7 @@ void BLEBMSServer::update() {
             is_queue_empty = (tx_count == 0);
         }
 
-        if (bmsSim.isStreamingActive() && is_queue_empty) {
+        if (bmsSim.isStreamingActive() && bmsSim.protocol_version != PROTOCOL_LEGACY_4E57 && is_queue_empty) {
             if (now - last_telemetry_stream_ms >= 1500) {
                 last_telemetry_stream_ms = now;
                 size_t frame_len = bmsSim.buildCellInfoFrame(tx_buffer, sizeof(tx_buffer));

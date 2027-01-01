@@ -231,6 +231,21 @@
           </div>
 
           <div class="card-foot">
+            <div id="jkProtoBox" style="display:none;margin-bottom:10px;">
+              <div class="sub-lbl" data-i18n="lblJkProto">JK Protocol</div>
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;" id="jkProtoGroup">
+                <button class="btn sm active" data-jkproto="0">Modern (v5 / v6)</button>
+                <button class="btn sm" data-jkproto="1">Legacy</button>
+              </div>
+            </div>
+            <div id="dalyProtoBox" style="display:none;margin-bottom:10px;">
+              <div class="sub-lbl" data-i18n="lblDalyProto">Daly Protocol</div>
+              <div class="presets-3" id="dalyProtoGroup">
+                <button class="btn sm active" data-dalyproto="0">Auto (Dual)</button>
+                <button class="btn sm" data-dalyproto="1">Modbus V2</button>
+                <button class="btn sm" data-dalyproto="2">Classic V1</button>
+              </div>
+            </div>
             <div id="lblChemPresets" class="sub-lbl" data-i18n="lblChemPresets">Chemistry</div>
             <div class="presets-3">
               <button class="btn sm active" data-simpreset="lion">Li-Ion / NMC</button>
