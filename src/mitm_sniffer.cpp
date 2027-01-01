@@ -789,49 +789,54 @@ bool MitmSniffer::connectToTarget(NimBLEAddress address) {
         charMap.clear();
         remoteToLocalMap.clear();
 
-        std::vector<NimBLERemoteService*>* pServices = pClient->getServices(true);
-        if (pServices != nullptr) {
-            for (auto pSvc : *pServices) {
-                NimBLEUUID svcUUID = pSvc->getUUID();
-                // Strictly map the active targetType's primary service UUID
-                if (!svcUUID.equals(targetServiceUUID)) {
-                    continue;
-                }
-                NimBLEService* pLocalSvc = pServer->getServiceByUUID(svcUUID);
-                if (pLocalSvc != nullptr) {
-                    if (!g_api_mode) {
-                        Serial.printf("Found Matching Service: %s\n", svcUUID.toString().c_str());
+        for (int attempt = 0; attempt < 2 && charMap.empty(); attempt++) {
+            if (attempt > 0) {
+                delay(250);
+            }
+            std::vector<NimBLERemoteService*>* pServices = pClient->getServices(true);
+            if (pServices != nullptr) {
+                for (auto pSvc : *pServices) {
+                    NimBLEUUID svcUUID = pSvc->getUUID();
+                    // Strictly map the active targetType's primary service UUID
+                    if (!svcUUID.equals(targetServiceUUID)) {
+                        continue;
                     }
-                    std::vector<NimBLERemoteCharacteristic*>* pChars = pSvc->getCharacteristics(true);
-                    if (pChars != nullptr) {
-                        for (auto pRemoteChar : *pChars) {
-                            NimBLECharacteristic* pLocalChar = pLocalSvc->getCharacteristic(pRemoteChar->getUUID());
-                            if (pLocalChar != nullptr) {
-                                charMap[pLocalChar] = pRemoteChar;
-                                remoteToLocalMap[pRemoteChar] = pLocalChar;
+                    NimBLEService* pLocalSvc = pServer->getServiceByUUID(svcUUID);
+                    if (pLocalSvc != nullptr) {
+                        if (!g_api_mode) {
+                            Serial.printf("Found Matching Service: %s\n", svcUUID.toString().c_str());
+                        }
+                        std::vector<NimBLERemoteCharacteristic*>* pChars = pSvc->getCharacteristics(true);
+                        if (pChars != nullptr) {
+                            for (auto pRemoteChar : *pChars) {
+                                NimBLECharacteristic* pLocalChar = pLocalSvc->getCharacteristic(pRemoteChar->getUUID());
+                                if (pLocalChar != nullptr) {
+                                    charMap[pLocalChar] = pRemoteChar;
+                                    remoteToLocalMap[pRemoteChar] = pLocalChar;
 
-                                if (!g_api_mode) {
-                                    Serial.printf("  Mapped Characteristic: %s (R:%d W:%d WNR:%d N:%d I:%d)\n",
-                                                  pRemoteChar->getUUID().toString().c_str(),
-                                                  pRemoteChar->canRead() ? 1 : 0,
-                                                  pRemoteChar->canWrite() ? 1 : 0,
-                                                  pRemoteChar->canWriteNoResponse() ? 1 : 0,
-                                                  pRemoteChar->canNotify() ? 1 : 0,
-                                                  pRemoteChar->canIndicate() ? 1 : 0);
-                                }
+                                    if (!g_api_mode) {
+                                        Serial.printf("  Mapped Characteristic: %s (R:%d W:%d WNR:%d N:%d I:%d)\n",
+                                                      pRemoteChar->getUUID().toString().c_str(),
+                                                      pRemoteChar->canRead() ? 1 : 0,
+                                                      pRemoteChar->canWrite() ? 1 : 0,
+                                                      pRemoteChar->canWriteNoResponse() ? 1 : 0,
+                                                      pRemoteChar->canNotify() ? 1 : 0,
+                                                      pRemoteChar->canIndicate() ? 1 : 0);
+                                    }
 
-                                if (pRemoteChar->getUUID().equals(NimBLEUUID((uint16_t)0xFFE1)) || targetType != TargetBmsType::JK) {
-                                    if (pRemoteChar->canNotify() || pRemoteChar->canIndicate()) {
-                                        bool isNotify = pRemoteChar->canNotify();
-                                        bool subOk = pRemoteChar->subscribe(isNotify, notifyCallback);
-                                        // Ensure CCCD (0x2902) is explicitly written (NimBLE-Arduino 1.4.x can skip write if descriptor wasn't cached yet)
-                                        NimBLERemoteDescriptor* pDesc = pRemoteChar->getDescriptor(NimBLEUUID((uint16_t)0x2902));
-                                        if (pDesc != nullptr) {
-                                            uint8_t cccd[2] = { static_cast<uint8_t>(isNotify ? 0x01 : 0x02), 0x00 };
-                                            subOk = pDesc->writeValue(cccd, 2, true) || subOk;
-                                        }
-                                        if (!g_api_mode) {
-                                            Serial.printf("    Subscribed to %s: %s\n", isNotify ? "Notify" : "Indicate", subOk ? "OK" : "FAIL");
+                                    if (pRemoteChar->getUUID().equals(NimBLEUUID((uint16_t)0xFFE1)) || targetType != TargetBmsType::JK) {
+                                        if (pRemoteChar->canNotify() || pRemoteChar->canIndicate()) {
+                                            bool isNotify = pRemoteChar->canNotify();
+                                            bool subOk = pRemoteChar->subscribe(isNotify, notifyCallback);
+                                            // Ensure CCCD (0x2902) is explicitly written (NimBLE-Arduino 1.4.x can skip write if descriptor wasn't cached yet)
+                                            NimBLERemoteDescriptor* pDesc = pRemoteChar->getDescriptor(NimBLEUUID((uint16_t)0x2902));
+                                            if (pDesc != nullptr) {
+                                                uint8_t cccd[2] = { static_cast<uint8_t>(isNotify ? 0x01 : 0x02), 0x00 };
+                                                subOk = pDesc->writeValue(cccd, 2, true) || subOk;
+                                            }
+                                            if (!g_api_mode) {
+                                                Serial.printf("    Subscribed to %s: %s\n", isNotify ? "Notify" : "Indicate", subOk ? "OK" : "FAIL");
+                                            }
                                         }
                                     }
                                 }
@@ -840,6 +845,15 @@ bool MitmSniffer::connectToTarget(NimBLEAddress address) {
                     }
                 }
             }
+        }
+        if (charMap.empty()) {
+            if (!g_api_mode) {
+                Serial.println("[MITM] No matching BMS characteristics mapped; disconnecting.");
+            }
+            pClient->disconnect();
+            currentState = scannedDevices.empty() ? MitmState::MENU : MitmState::SELECT_DEVICE;
+            if (g_api_mode) emitStateJson("connect_failed");
+            return false;
         }
         if (!g_api_mode) {
             Serial.println("--- Mapping Complete ---");
