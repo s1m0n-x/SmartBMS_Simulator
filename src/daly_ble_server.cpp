@@ -71,8 +71,9 @@ void DalyBLEServer::init() {
     pDalyService->start();
 
     NimBLEAdvertising* pAdvertising = NimBLEDevice::getAdvertising();
-    pAdvertising->addServiceUUID(pDalyService->getUUID());
-    
+    // Use 16-bit 0xFFF0 UUID (4B) and omit min/max preferred conn interval (6B) so Flags+UUID+Name+mfgData fit in 31B ADV
+    pAdvertising->addServiceUUID(NimBLEUUID((uint16_t)0xFFF0));
+
     // Build Manufacturer Data required by Red App
     // Format: [CompanyID 0x0106] [0x00] [MAC 6 bytes] [0x44 0x4C ('DL')]
     uint8_t mac[6] = {0};
@@ -86,8 +87,6 @@ void DalyBLEServer::init() {
     pAdvertising->setManufacturerData(std::string(mfgRaw, sizeof(mfgRaw)));
 
     pAdvertising->setScanResponse(true);
-    pAdvertising->setMinPreferred(0x06);
-    pAdvertising->setMaxPreferred(0x12);
     pAdvertising->start();
 
     Serial.println("[BLE] Daly BMS Advertising started as 'DL-vBMS'");
