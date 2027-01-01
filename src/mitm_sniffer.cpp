@@ -986,8 +986,22 @@ void MitmSniffer::onDisconnect(NimBLEClient* pClient) {
     if (!g_api_mode) {
         Serial.println("Disconnected from physical BMS.");
     }
+    NimBLEAdvertising* pAdv = NimBLEDevice::getAdvertising();
+    if (pAdv && pAdv->isAdvertising()) {
+        pAdv->stop();
+    }
+    if (pServer != nullptr && pServer->getConnectedCount() > 0) {
+        for (uint16_t connId : pServer->getPeerDevices()) {
+            pServer->disconnect(connId);
+        }
+    }
     if (currentState == MitmState::PROXYING) {
-        printMenu();
+        currentState = scannedDevices.empty() ? MitmState::MENU : MitmState::SELECT_DEVICE;
+        if (g_api_mode) {
+            emitStateJson("bms_disconnected");
+        } else {
+            printMenu();
+        }
     }
 }
 
@@ -1008,7 +1022,7 @@ void MitmSniffer::onDisconnect(NimBLEServer* pServer) {
     } else {
         Serial.println("App disconnected from Proxy.");
     }
-    if (currentState == MitmState::PROXYING) {
+    if (currentState == MitmState::PROXYING && pClient != nullptr && pClient->isConnected()) {
         NimBLEDevice::startAdvertising();
     }
 }
