@@ -113,8 +113,6 @@ private:
     static void emitPacketEvent(const char* dir, const char* human_prefix,
                                 const char* uuid_str, const uint8_t* data, size_t length);
 
-    bool jk_auth_hack = false;
-
     // Human hex + protocol decoder output
     static void printHex(const char* prefix, const uint8_t* data, size_t length);
 

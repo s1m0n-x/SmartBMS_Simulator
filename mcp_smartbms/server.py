@@ -283,25 +283,25 @@ def bms_sim_cli(command: str) -> str:
 # ---------------------------------------------------------------------------
 
 @mcp.tool()
-def bms_mitm_scan(target_type: str, duration_sec: int = 5, jk_auth_hack: Optional[bool] = None) -> str:
+def bms_mitm_scan(target_type: str, duration_sec: int = 5) -> str:
     """Scan nearby physical BLE BMS devices for 'jbd', 'ant', 'daly', or 'jk' (automatically switches board to 'mitm' mode if needed)."""
     try:
         t = target_type.strip().lower()
         if t not in ("jbd", "ant", "daly", "jk"):
             return _json_out({"ok": False, "error": "target_type must be 'jbd', 'ant', 'daly', or 'jk'."})
-        res = bridge.mitm_scan(t, duration_sec=duration_sec, jk_auth_hack=jk_auth_hack)
+        res = bridge.mitm_scan(t, duration_sec=duration_sec)
         return _json_out(res)
     except PortLockedOrNotFoundError as exc:
         return _json_out({"ok": False, "error": str(exc)})
 
 
 @mcp.tool()
-def bms_mitm_connect(device_index_or_mac: str, target_type: str = "", jk_auth_hack: Optional[bool] = None) -> str:
+def bms_mitm_connect(device_index_or_mac: str, target_type: str = "") -> str:
     """Connect the ESP32-C3 MITM client to a scanned physical BMS (by index '0' or MAC 'AA:BB:CC:DD:EE:FF') and start proxy advertising + continuous RAM packet capture.
     Works both for Smartphone-to-BMS MITM sniffing AND standalone AI-to-BMS direct probing without a smartphone.
     """
     try:
-        res = bridge.mitm_connect(device_index_or_mac, target_type=target_type, jk_auth_hack=jk_auth_hack)
+        res = bridge.mitm_connect(device_index_or_mac, target_type=target_type)
         return _json_out(res)
     except PortLockedOrNotFoundError as exc:
         return _json_out({"ok": False, "error": str(exc)})

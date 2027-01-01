@@ -69,7 +69,6 @@
       mitmFound: "Discovered BMS Devices (Click to connect)", mitmNoDev: "Select a BMS type above to start a 5s BLE scan.",
       mitmOptTitle: "Sniffer Options & Logging", mitmHelp: "Help", mitmReboot: "Reboot",
       mitmLogLbl: "Console Log Level", mlog0: "Mute", mlog1: "Writes Only", mlog2: "Decoded", mlog3: "Full Hex",
-      jkHackHint: "JK Auth Hack (optional): Replaces JK App's MAC-encrypted 0x97 handshake with plaintext during MITM so the real JK BMS replies cleanly.",
       mitmConsoleTitle: "Live MITM Capture Log",
       editCellPrompt: "New voltage in V for Cell"
     },
@@ -139,7 +138,6 @@
       mitmFound: "Gefundene BMS-Geräte (Anklicken zum Verbinden)", mitmNoDev: "BMS-Typ oben wählen, um einen 5s BLE-Scan zu starten.",
       mitmOptTitle: "Sniffer-Optionen & Logging", mitmHelp: "Hilfe", mitmReboot: "Neustart",
       mitmLogLbl: "Konsolen-Log-Stufe", mlog0: "Stumm", mlog1: "Nur Writes", mlog2: "Decodiert", mlog3: "Voller Hex",
-      jkHackHint: "JK Auth Hack (optional): Ersetzt beim MITM den MAC-verschlüsselten 0x97-Handshake der JK-App durch Klartext, damit das echte JK-BMS antwortet.",
       mitmConsoleTitle: "Live MITM Mitschnitt",
       editCellPrompt: "Neue Spannung in V für Zelle"
     }
@@ -309,7 +307,6 @@
 
   let mitmDevices = [];
   let mitmSelectedIdx = null;
-  let mitmJkHack = false;
   let isSwitchingMode = false;
   let lastPortInfo = null;
   let uiDirty = false;
@@ -914,11 +911,8 @@
       if (d.bms === "mitm") {
         const wasNotMitm = state.bms !== "mitm";
         state.bms = "mitm";
-        mitmJkHack = !!d.jk_hack;
         setConnUI(true, `MITM · ${(d.target || "MENU").toUpperCase()}`);
         syncModeBar("mitm");
-        $("btnJkHack").classList.toggle("on", mitmJkHack);
-        $("btnJkHack").textContent = `JK Auth Hack: ${mitmJkHack ? "ON" : "OFF"}`;
         $("mitmLogGroup").querySelectorAll("[data-mitm-log]").forEach((x) => {
           x.classList.toggle("active", Number(x.dataset.mitmLog) === Number(d.log));
         });
@@ -1478,7 +1472,6 @@
   $("btnMitmHelp").addEventListener("click", () => sendCmd("help"));
   $("btnMitmReboot").addEventListener("click", () => { mitmDevices = []; mitmSelectedIdx = null; renderMitmDevices(); sendCmd("reboot"); });
   $("btnMitmClear").addEventListener("click", () => { $("mitmOut").textContent = ""; });
-  $("btnJkHack").addEventListener("click", () => { sendCmd("j"); setTimeout(() => sendCmd("json"), 150); });
   $("mitmLogGroup").addEventListener("click", (e) => {
     const b = e.target.closest("[data-mitm-log]");
     if (!b) return;

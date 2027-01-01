@@ -424,13 +424,11 @@ class SmartBmsSerialBridge:
     # MITM Primitives
     # ------------------------------------------------------------------
 
-    def mitm_scan(self, target_type: str, duration_sec: int = 5, jk_auth_hack: Optional[bool] = None) -> Dict[str, Any]:
+    def mitm_scan(self, target_type: str, duration_sec: int = 5) -> Dict[str, Any]:
         dur = max(1, min(15, int(duration_sec)))
         self.ensure_connected()
         if self.active_mode != "mitm":
             self.switch_mode("mitm")
-        if jk_auth_hack is not None:
-            self.mitm_set_jkhack(jk_auth_hack)
 
         while not self._mitm_scan_q.empty():
             try:
@@ -444,12 +442,10 @@ class SmartBmsSerialBridge:
             return {"ok": False, "error": "scan_timeout", "state": self.query_json()}
         return {"ok": True, "port": self._port_name, **scan_res}
 
-    def mitm_connect(self, index_or_mac: str, target_type: str = "", jk_auth_hack: Optional[bool] = None) -> Dict[str, Any]:
+    def mitm_connect(self, index_or_mac: str, target_type: str = "") -> Dict[str, Any]:
         self.ensure_connected()
         if self.active_mode != "mitm":
             self.switch_mode("mitm")
-        if jk_auth_hack is not None:
-            self.mitm_set_jkhack(jk_auth_hack)
         if target_type and str(self.last_json.get("target", "none")).lower() != target_type.strip().lower():
             # Perform quick 3s scan first so NimBLE caches peer address type (PUBLIC vs RANDOM)
             self.mitm_scan(target_type.strip().lower(), duration_sec=3)
@@ -487,17 +483,6 @@ class SmartBmsSerialBridge:
         st = self._wait_queue(self._mitm_state_q, timeout=1.5)
         rel = self.release_port() if release_usb_port else {"released": False, "port": self._port_name}
         return {"ok": True, "mitm_state": st or self.last_mitm_state, "usb_port": rel}
-
-    def mitm_set_jkhack(self, enabled: bool) -> Dict[str, Any]:
-        self.ensure_connected()
-        while not self._mitm_ack_q.empty():
-            try:
-                self._mitm_ack_q.get_nowait()
-            except queue.Empty:
-                break
-        self._write_line_raw(f"mitm jkhack {'on' if enabled else 'off'}")
-        ack = self._wait_queue(self._mitm_ack_q, timeout=0.8)
-        return ack or {"ok": True, "jk_hack": 1 if enabled else 0}
 
     def mitm_inject(self, target: str, hex_compact: str, wait_response_ms: int = 350) -> Dict[str, Any]:
         self.ensure_connected()

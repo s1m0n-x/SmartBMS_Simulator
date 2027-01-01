@@ -52,7 +52,7 @@ def main() -> None:
     assert sw_mitm["ok"] is True and sw_mitm["mode"] == "mitm", sw_mitm
     print("Switched to MITM -> state:", sw_mitm["state"])
 
-    scan = json.loads(srv.bms_mitm_scan("jk", duration_sec=2, jk_auth_hack=True))
+    scan = json.loads(srv.bms_mitm_scan("jk", duration_sec=2))
     assert scan["ok"] is True, scan
     print(f"Live BLE Scan OK -> target={scan['target']}, nearby BLE devices found={scan['count']}")
 

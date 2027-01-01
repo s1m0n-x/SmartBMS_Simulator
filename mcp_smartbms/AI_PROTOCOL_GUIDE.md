@@ -87,7 +87,6 @@ Daly apps speak **three** variants over the same GATT characteristics:
   - `AA 55 90 EB <CMD> <LEN> <VAL_LE:4> 00 00 00 00 00 00 00 00 00 <SUM8>` (`SUM8 = sum(bytes[0..18]) & 0xFF`).
   - `0x97` Activate / Request Device Info (`Record 0x03`): `AA 55 90 EB 97 00 00 00 00 00 00 00 00 00 00 00 00 00 00 11`
   - `0x96` Poll Settings & Live Telemetry (`Record 0x01` + `0x02`): `AA 55 90 EB 96 00 00 00 00 00 00 00 00 00 00 00 00 00 00 10`
-  - **MAC-Encrypted `0x97` Quirk:** Official JK Apps encrypt the `0x97` payload using the BLE MAC address they connected to. During MITM proxying, our ESP32's MAC differs from the physical JK BMS's MAC, so enabling **`jk_auth_hack=True`** (`mitm jkhack on`) automatically rewrites encrypted `0x97` frames to plaintext `AA 55 90 EB 97 ... 11` so the physical JK BMS accepts the session!
 - **Notifications (BMS → App, 300-Byte Records fragmented across 2–3 BLE chunks):**
   - Header: `55 AA EB 90 <REC_TYPE> <COUNTER> ... <BYTE_299=SUM8(0..298)>`
   - `REC_TYPE = 0x03`: Device Info (ASCII Model at `[6..21]`, HW Ver `[22..29]`, SW Ver `[30..37]`)
@@ -100,7 +99,7 @@ Daly apps speak **three** variants over the same GATT characteristics:
 ## 3. Recommended AI Workflows (Playbooks)
 
 ### Playbook A — Live Smartphone App MITM Reverse Engineering (e.g. JK App v6 / Daly)
-1. Ensure WebUI released the port (`AI / MCP` Top-Bar button active) and call `bms_mitm_scan(target_type="jk", jk_auth_hack=True)`.
+1. Ensure WebUI released the port (`AI / MCP` Top-Bar button active) and call `bms_mitm_scan(target_type="jk")`.
 2. Call `bms_mitm_connect(device_index_or_mac=0)`.
 3. Ask the user to connect their smartphone BMS App to the proxy and perform one specific UI action (e.g. *"Connect JK App v6"* or *"Change Cell OVP to 4.22 V"*).
 4. Call `bms_mitm_get_packets(since_seq=last_seq, decode=True, reassemble_jk=True)` to inspect the exact bidirectional sequence, timestamps, and decoded payloads.

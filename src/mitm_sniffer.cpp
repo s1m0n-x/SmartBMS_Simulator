@@ -143,8 +143,8 @@ void MitmSniffer::emitStateJson(const char* event) const {
     Serial.print(state_to_slug(currentState));
     Serial.print("\",\"target\":\"");
     Serial.print(target_to_slug(targetType));
-    Serial.printf("\",\"bms_conn\":%d,\"app_conn\":%d,\"jk_hack\":%d,\"log\":%u,\"api\":%d,\"seq\":%lu,\"heap\":%u",
-                  bms_conn, app_conn, jk_auth_hack ? 1 : 0,
+    Serial.printf("\",\"bms_conn\":%d,\"app_conn\":%d,\"log\":%u,\"api\":%d,\"seq\":%lu,\"heap\":%u",
+                  bms_conn, app_conn,
                   (unsigned)mitm_log_level, g_api_mode ? 1 : 0,
                   (unsigned long)pkt_seq, (unsigned)ESP.getFreeHeap());
     if (event && event[0]) {
@@ -227,12 +227,11 @@ void MitmSniffer::printMenu() {
     Serial.println("3: JK");
     Serial.println("4: Daly");
     Serial.println("----------------------------------");
-    Serial.printf("j: Toggle JK Auth Hack (Currently: %s)\n", jk_auth_hack ? "ON" : "OFF");
     Serial.println("log 0: Mute console (No spam)");
     Serial.println("log 1: Show writes only (Smart mode)");
     Serial.println("log 2: Show all decoded commands");
     Serial.println("log 3: Show full Hex dumps");
-    Serial.println("mitm <scan|connect|disconnect|inject|jkhack|status>: Direct API CLI");
+    Serial.println("mitm <scan|connect|disconnect|inject|status>: Direct API CLI");
     Serial.println("api <on|off>: Toggle NDJSON machine output");
     Serial.println("mode <jbd|ant|jk|daly>: Switch to BMS Simulator");
     Serial.println("reboot: Restart proxy");
@@ -479,25 +478,6 @@ bool MitmSniffer::handleMitmApiCommand(const char* line) {
         return true;
     }
 
-    if (strcasecmp(sub, "jkhack") == 0) {
-        if (!*p || strcasecmp(p, "toggle") == 0) {
-            jk_auth_hack = !jk_auth_hack;
-        } else if (strcasecmp(p, "on") == 0 || strcmp(p, "1") == 0) {
-            jk_auth_hack = true;
-        } else if (strcasecmp(p, "off") == 0 || strcmp(p, "0") == 0) {
-            jk_auth_hack = false;
-        } else {
-            Serial.println("MITM_ACK:{\"ok\":false,\"err\":\"usage: mitm jkhack <on|off|toggle>\"}");
-            return true;
-        }
-        if (g_api_mode) {
-            Serial.printf("MITM_ACK:{\"ok\":true,\"cmd\":\"jkhack\",\"jk_hack\":%d}\n", jk_auth_hack ? 1 : 0);
-        } else {
-            Serial.printf("JK Auth Hack is now %s\n", jk_auth_hack ? "ON" : "OFF");
-        }
-        return true;
-    }
-
     if (strcasecmp(sub, "inject") == 0) {
         char dir_tok[12] = {0};
         size_t di = 0;
@@ -563,14 +543,13 @@ void MitmSniffer::handleInput(const char* raw_line) {
     if (strcasecmp(line, "json") == 0) {
         const int bms_conn = (pClient != nullptr && pClient->isConnected()) ? 1 : 0;
         const int app_conn = (pServer != nullptr && pServer->getConnectedCount() > 0) ? 1 : 0;
-        Serial.printf("JSON:{\"bms\":\"mitm\",\"state\":%d,\"state_name\":\"%s\",\"target\":\"%s\",\"bms_conn\":%d,\"app_conn\":%d,\"log\":%u,\"jk_hack\":%d,\"api\":%d,\"seq\":%lu,\"heap\":%u}\n",
+        Serial.printf("JSON:{\"bms\":\"mitm\",\"state\":%d,\"state_name\":\"%s\",\"target\":\"%s\",\"bms_conn\":%d,\"app_conn\":%d,\"log\":%u,\"api\":%d,\"seq\":%lu,\"heap\":%u}\n",
                       (int)currentState,
                       state_to_slug(currentState),
                       target_to_slug(targetType),
                       bms_conn,
                       app_conn,
                       (unsigned)mitm_log_level,
-                      jk_auth_hack ? 1 : 0,
                       g_api_mode ? 1 : 0,
                       (unsigned long)pkt_seq,
                       (unsigned)ESP.getFreeHeap());
@@ -602,17 +581,6 @@ void MitmSniffer::handleInput(const char* raw_line) {
 
     // Stateless 'mitm ...' commands work in EVERY state (MENU, SELECT_DEVICE, PROXYING)
     if (handleMitmApiCommand(line)) {
-        return;
-    }
-
-    // Toggle JK auth hack ('j') works in EVERY state too
-    if (strcasecmp(line, "j") == 0) {
-        jk_auth_hack = !jk_auth_hack;
-        if (g_api_mode) {
-            Serial.printf("MITM_ACK:{\"ok\":true,\"cmd\":\"jkhack\",\"jk_hack\":%d}\n", jk_auth_hack ? 1 : 0);
-        } else {
-            Serial.printf("JK Auth Hack is now %s\n", jk_auth_hack ? "ON" : "OFF");
-        }
         return;
     }
 
@@ -1072,20 +1040,6 @@ void MitmSniffer::onWrite(NimBLECharacteristic* pCharacteristic) {
         std::string ustr = pCharacteristic->getUUID().toString();
         emitPacketEvent("app2bms", "APP -> BMS", ustr.c_str(),
                         reinterpret_cast<const uint8_t*>(value.data()), value.length());
-
-        // Optional JK App MAC-based 0x97 authentication bypass
-        if (mitmSniffer.jk_auth_hack && mitmSniffer.targetType == TargetBmsType::JK && value.length() == 20) {
-            if ((uint8_t)value[0] == 0xAA && (uint8_t)value[1] == 0x55 && (uint8_t)value[4] == 0x97) {
-                if (!g_api_mode) {
-                    Serial.println("Intercepted JK 0x97 command! Replacing encrypted payload with plaintext...");
-                }
-                static const uint8_t plain_97[20] = {
-                    0xAA, 0x55, 0x90, 0xEB, 0x97, 0x00, 0x00, 0x00, 0x00, 0x00,
-                    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x11
-                };
-                value.assign(reinterpret_cast<const char*>(plain_97), 20);
-            }
-        }
 
         auto it = mitmSniffer.charMap.find(pCharacteristic);
         if (it != mitmSniffer.charMap.end() && it->second != nullptr &&
