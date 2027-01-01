@@ -7,11 +7,11 @@
       "chipFamily": "ESP32-C3",
       "parts": [
         {
-          "path": "c3_zero_bootloader.bin?v=1798828420",
+          "path": "c3_zero_bootloader.bin?v=1798831775",
           "offset": 0
         },
         {
-          "path": "c3_zero_partitions.bin?v=1798828420",
+          "path": "c3_zero_partitions.bin?v=1798831775",
           "offset": 32768
         },
         {
@@ -19,7 +19,7 @@
           "offset": 57344
         },
         {
-          "path": "c3_zero_firmware.bin?v=1798828452",
+          "path": "c3_zero_firmware.bin?v=1798831794",
           "offset": 65536
         }
       ]

@@ -781,6 +781,8 @@ bool MitmSniffer::connectToTarget(NimBLEAddress address) {
         Serial.printf("Connecting to %s...\n", address.toString().c_str());
     }
 
+    // Only JK requires MTU 517; some Daly/legacy BLE modules disconnect on >255 MTU requests
+    NimBLEDevice::setMTU(targetType == TargetBmsType::JK ? 517 : 255);
     if (pClient->connect(address)) {
         if (!g_api_mode) {
             Serial.printf("Connected to physical BMS! (MTU: %u)\n", pClient->getMTU());
@@ -789,11 +791,13 @@ bool MitmSniffer::connectToTarget(NimBLEAddress address) {
         charMap.clear();
         remoteToLocalMap.clear();
 
-        for (int attempt = 0; attempt < 2 && charMap.empty(); attempt++) {
+        int lastSvcCount = -1;
+        for (int attempt = 0; attempt < 4 && charMap.empty(); attempt++) {
             if (attempt > 0) {
-                delay(250);
+                delay(350);
             }
             std::vector<NimBLERemoteService*>* pServices = pClient->getServices(true);
+            lastSvcCount = (pServices != nullptr) ? (int)pServices->size() : -1;
             if (pServices != nullptr) {
                 for (auto pSvc : *pServices) {
                     NimBLEUUID svcUUID = pSvc->getUUID();
@@ -848,7 +852,9 @@ bool MitmSniffer::connectToTarget(NimBLEAddress address) {
         }
         if (charMap.empty()) {
             if (!g_api_mode) {
-                Serial.println("[MITM] No matching BMS characteristics mapped; disconnecting.");
+                Serial.printf("[MITM] No matching BMS characteristics mapped (services=%d); disconnecting.\n", lastSvcCount);
+            } else {
+                Serial.printf("MITM_EVT:{\"evt\":\"gatt_map_empty\",\"services\":%d}\n", lastSvcCount);
             }
             pClient->disconnect();
             currentState = scannedDevices.empty() ? MitmState::MENU : MitmState::SELECT_DEVICE;
@@ -904,6 +910,11 @@ bool MitmSniffer::connectToTarget(NimBLEAddress address) {
             pAdvertising->setName(proxyAdvName);
             pAdvertising->setManufacturerData(mfgData);
             pAdvertising->addServiceUUID(targetServiceUUID);
+        } else if (targetType == TargetBmsType::JBD) {
+            NimBLEDevice::setDeviceName(proxyAdvName);
+            pAdvertising->setName(proxyAdvName);
+            // Use 16-bit 0xFF00 UUID (matching real JBD hardware) and skip extra mfg/service data so 31B ADV never overflows
+            pAdvertising->addServiceUUID(NimBLEUUID((uint16_t)0xFF00));
         } else {
             NimBLEDevice::setDeviceName(proxyAdvName);
             pAdvertising->setName(proxyAdvName);

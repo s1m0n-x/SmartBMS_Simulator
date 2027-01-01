@@ -16,11 +16,12 @@ All notable changes to **SmartBMS_Simulator** are documented in this file.
 ### Changed & Fixed
 - **JK Smart BMS Promoted to Stable (`jK-vBMS`):**
   - Verified compatibility with both **JK BMS App v5 & v6 (tested v6.4.10)** as well as legacy (`JK02_24S`) and modern (`JK02_32S`) BLE protocol variants.
-- **JK BLE MITM & NimBLE-Arduino 1.4.x Fixes (`src/mitm_sniffer.cpp`):**
-  - Negotiate `NimBLEDevice::setMTU(517)` on MITM client connections.
+- **JK, JBD, ANT & Daly BLE MITM Fixes (`src/mitm_sniffer.cpp`):**
+  - Negotiate `NimBLEDevice::setMTU(517)` for JK and `255` for JBD/ANT/Daly (prevents disconnect on Daly BLE modules).
   - Explicitly write `{0x01, 0x00}` to the uncached `0x2902` CCCD descriptor after `subscribe()` (fixes silent notifications on JK BMS).
   - Subscribe only to `0xFFE1` on JK BMS while mapping `0xFFE1–0xFFE3` for newer 3-characteristic JK BMS hardware.
-  - Added GATT service/characteristic discovery retry with empty-map guard (`getCharacteristics(true)`).
+  - Use 16-bit `0xFF00` Service UUID for `JBD-c3` proxy advertising without extra manufacturer/service data so 31-byte ADV frames never overflow.
+  - Added 4-attempt GATT service/characteristic discovery retry with empty-map guard (`getCharacteristics(true)`).
   - Fixed MITM proxy advertising & disconnect lifecycle: proxy advertising now starts only after physical BMS connection, stops on BMS disconnect, and disconnects any active app client.
   - Updated MITM proxy BLE names to `JBD-c3`, `ant-c3`, `jK-c3`, and `DL-c3`, and highlighted the active selected BMS in the WebUI scan list.
 
