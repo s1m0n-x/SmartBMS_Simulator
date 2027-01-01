@@ -296,12 +296,18 @@ void MitmSniffer::connectToTarget(NimBLEAddress address) {
                                 
                                 Serial.printf("  Mapped Characteristic: %s\n", pRemoteChar->getUUID().toString().c_str());
                                 
-                                if (pRemoteChar->canNotify()) {
-                                    pRemoteChar->subscribe(true, notifyCallback);
-                                    Serial.println("    Subscribed to Notify");
-                                } else if (pRemoteChar->canIndicate()) {
-                                    pRemoteChar->subscribe(false, notifyCallback);
-                                    Serial.println("    Subscribed to Indicate");
+                                if (pRemoteChar->getUUID().equals(NimBLEUUID((uint16_t)0xFFE1)) || targetType != TargetBmsType::JK) {
+                                    if (pRemoteChar->canNotify() || pRemoteChar->canIndicate()) {
+                                        bool isNotify = pRemoteChar->canNotify();
+                                        bool subOk = pRemoteChar->subscribe(isNotify, notifyCallback);
+                                        // Ensure CCCD (0x2902) is explicitly written (NimBLE-Arduino 1.4.x can skip write if descriptor wasn't cached yet)
+                                        NimBLERemoteDescriptor* pDesc = pRemoteChar->getDescriptor(NimBLEUUID((uint16_t)0x2902));
+                                        if (pDesc != nullptr) {
+                                            uint8_t cccd[2] = { static_cast<uint8_t>(isNotify ? 0x01 : 0x02), 0x00 };
+                                            subOk = pDesc->writeValue(cccd, 2, true) || subOk;
+                                        }
+                                        Serial.printf("    Subscribed to %s: %s\n", isNotify ? "Notify" : "Indicate", subOk ? "OK" : "FAIL");
+                                    }
                                 }
                             }
                         }
@@ -399,7 +405,7 @@ void MitmSniffer::setupProxyServer() {
     NimBLEDevice::init(proxyName);
     NimBLEDevice::setPower(ESP_PWR_LVL_P9); // Max TX power
     NimBLEDevice::setSecurityAuth(false, false, false);
-    NimBLEDevice::setMTU(255);
+    NimBLEDevice::setMTU(517);
     
     pServer = NimBLEDevice::createServer();
     pServer->setCallbacks(this);
@@ -407,8 +413,14 @@ void MitmSniffer::setupProxyServer() {
     // Create static services based on Target Type
     if (targetType == TargetBmsType::JK || targetType == TargetBmsType::ANT) {
         NimBLEService* pSvc = pServer->createService(targetServiceUUID);
-        NimBLECharacteristic* pChar = pSvc->createCharacteristic(targetWriteUUID, NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_NR | NIMBLE_PROPERTY::NOTIFY);
-        pChar->setCallbacks(this);
+        static const uint16_t kFfeChars[3] = {0xFFE1, 0xFFE2, 0xFFE3};
+        for (uint16_t cid : kFfeChars) {
+            NimBLECharacteristic* pChar = pSvc->createCharacteristic(
+                NimBLEUUID(cid),
+                NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_NR | NIMBLE_PROPERTY::NOTIFY
+            );
+            pChar->setCallbacks(this);
+        }
         pSvc->start();
     } else {
         // JBD / DALY
