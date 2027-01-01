@@ -12,6 +12,28 @@
 #include "daly_bms_simulator.h"
 
 uint8_t protocol_log_level = 1; // 0=Off, 1=Normal (No Spam), 2=All
+bool g_api_mode = false;        // RAM-only machine NDJSON mode (never persisted in NVS)
+static uint8_t s_pre_api_log_level = 1;
+static bool s_has_saved_log_level = false;
+
+void mode_set_api_mode(bool enable, bool emit_ack) {
+    if (enable && !g_api_mode) {
+        s_pre_api_log_level = protocol_log_level;
+        s_has_saved_log_level = true;
+        protocol_log_level = 0; // Mute human BLE log chatter in simulator modes while API owns port
+        g_api_mode = true;
+    } else if (!enable && g_api_mode) {
+        g_api_mode = false;
+        if (s_has_saved_log_level) {
+            protocol_log_level = s_pre_api_log_level;
+            s_has_saved_log_level = false;
+        }
+    }
+    if (emit_ack) {
+        Serial.printf("API:{\"ok\":true,\"api\":%d,\"mode\":\"%s\"}\n",
+                      g_api_mode ? 1 : 0, mode_to_slug(mode_get_active()));
+    }
+}
 
 static constexpr const char* SYS_NVS_NAMESPACE = "sys_cfg";
 static constexpr const char* SYS_NVS_KEY_MODE  = "mode";
@@ -160,19 +182,49 @@ bool mode_handle_global_cli(const char* cmd_line) {
     char* tok2 = strtok(nullptr, " \t\r\n");
     char* tok3 = strtok(nullptr, " \t\r\n");
 
+    if (strcasecmp(tok1, "api") == 0) {
+        if (!tok2) {
+            Serial.printf("API:{\"ok\":true,\"api\":%d,\"mode\":\"%s\"}\n",
+                          g_api_mode ? 1 : 0, mode_to_slug(s_active_mode));
+            return true;
+        }
+        if (strcasecmp(tok2, "on") == 0 || strcmp(tok2, "1") == 0 || strcasecmp(tok2, "true") == 0) {
+            mode_set_api_mode(true, true);
+            return true;
+        }
+        if (strcasecmp(tok2, "off") == 0 || strcmp(tok2, "0") == 0 || strcasecmp(tok2, "false") == 0) {
+            mode_set_api_mode(false, true);
+            return true;
+        }
+        Serial.println("API:{\"ok\":false,\"err\":\"usage: api <on|off>\"}");
+        return true;
+    }
+
     if (strcasecmp(tok1, "mode") == 0) {
         if (!tok2) {
-            Serial.printf("[MODE] Active: %s | Switch via: mode <jbd|ant|jk|daly|mitm>\n",
-                          mode_to_name(s_active_mode));
+            if (g_api_mode) {
+                Serial.printf("API:{\"ok\":true,\"mode\":\"%s\"}\n", mode_to_slug(s_active_mode));
+            } else {
+                Serial.printf("[MODE] Active: %s | Switch via: mode <jbd|ant|jk|daly|mitm>\n",
+                              mode_to_name(s_active_mode));
+            }
             return true;
         }
         AppMode target;
         if (!mode_parse(tok2, target)) {
-            Serial.printf("[MODE] Unknown mode '%s'. Options: jbd, ant, jk, daly, mitm\n", tok2);
+            if (g_api_mode) {
+                Serial.printf("API:{\"ok\":false,\"err\":\"unknown_mode\",\"arg\":\"%s\"}\n", tok2);
+            } else {
+                Serial.printf("[MODE] Unknown mode '%s'. Options: jbd, ant, jk, daly, mitm\n", tok2);
+            }
             return true;
         }
         mode_save_to_nvs(target);
-        Serial.printf("[MODE] Switching to %s... rebooting\n", mode_to_name(target));
+        if (g_api_mode) {
+            Serial.printf("API:{\"ok\":true,\"switching\":\"%s\"}\n", mode_to_slug(target));
+        } else {
+            Serial.printf("[MODE] Switching to %s... rebooting\n", mode_to_name(target));
+        }
         Serial.flush();
         delay(80);
         ESP.restart();

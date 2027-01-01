@@ -25,6 +25,9 @@
 static AppMode s_boot_mode = AppMode::JBD;
 static uint32_t s_last_tick_ms = 0;
 static uint32_t s_sim_accum_ms = 0;
+static constexpr int BOOT_BTN_PIN = 9; // Onboard BOOT button on ESP32-C3-Zero
+static uint32_t s_boot_btn_low_since = 0;
+static bool s_boot_btn_handled = false;
 
 void setup() {
 #if ARDUINO_USB_MODE && ARDUINO_USB_CDC_ON_BOOT
@@ -48,6 +51,7 @@ void setup() {
     mode_apply_ble_mac(s_boot_mode);
 
     statusLed.init();
+    pinMode(BOOT_BTN_PIN, INPUT_PULLUP);
 
     uint8_t bt_mac[6] = {0};
     esp_read_mac(bt_mac, ESP_MAC_BT);
@@ -156,6 +160,23 @@ void loop() {
 
     if (sim_tick) {
         s_sim_accum_ms = 0;
+    }
+
+    // Hardware fallback: pressing onboard BOOT button (GPIO 9) exits API mode back to human console
+    if (digitalRead(BOOT_BTN_PIN) == LOW) {
+        if (s_boot_btn_low_since == 0) {
+            s_boot_btn_low_since = now ? now : 1;
+        } else if (!s_boot_btn_handled && (now - s_boot_btn_low_since >= 45)) {
+            s_boot_btn_handled = true;
+            if (g_api_mode) {
+                mode_set_api_mode(false, false);
+                statusLed.triggerActivity(0x00FF80, 350);
+                Serial.println("\n[API] Exited API mode via BOOT button (GPIO 9).");
+            }
+        }
+    } else {
+        s_boot_btn_low_since = 0;
+        s_boot_btn_handled = false;
     }
 
     statusLed.update();

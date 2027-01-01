@@ -1,5 +1,6 @@
 #include "mitm_sniffer.h"
 #include "mode_manager.h"
+#include "led_indicator.h"
 #include <esp_mac.h>
 #include <ctype.h>
 #include <stdlib.h>
@@ -10,6 +11,85 @@ uint8_t mitm_log_level = 1;
 
 MitmSniffer* g_mitmSniffer = nullptr;
 
+static const char* target_to_slug(TargetBmsType t) {
+    switch (t) {
+        case TargetBmsType::JBD:  return "jbd";
+        case TargetBmsType::ANT:  return "ant";
+        case TargetBmsType::JK:   return "jk";
+        case TargetBmsType::DALY: return "daly";
+        default:                  return "none";
+    }
+}
+
+static const char* state_to_slug(MitmState s) {
+    switch (s) {
+        case MitmState::MENU:          return "menu";
+        case MitmState::SCANNING:      return "scanning";
+        case MitmState::SELECT_DEVICE: return "select";
+        case MitmState::CONNECTING:    return "connecting";
+        case MitmState::PROXYING:      return "proxying";
+        default:                       return "menu";
+    }
+}
+
+static void print_json_escaped(const char* s) {
+    if (!s) return;
+    while (*s) {
+        unsigned char c = static_cast<unsigned char>(*s++);
+        if (c == '"' || c == '\\') {
+            Serial.write('\\');
+            Serial.write(c);
+        } else if (c >= 0x20 && c < 0x7F) {
+            Serial.write(c);
+        }
+    }
+}
+
+static int hex_nibble(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static size_t parse_hex_bytes(const char* s, uint8_t* out, size_t max_out, bool& ok_out) {
+    ok_out = false;
+    if (!s || !out || max_out == 0) return 0;
+    size_t count = 0;
+    int hi = -1;
+    while (*s) {
+        char c = *s++;
+        if (isspace(static_cast<unsigned char>(c)) || c == ':' || c == '-' || c == ',') {
+            continue;
+        }
+        if (c == '0' && (*s == 'x' || *s == 'X') && hi < 0) {
+            s++;
+            continue;
+        }
+        int nib = hex_nibble(c);
+        if (nib < 0) {
+            ok_out = false;
+            return 0;
+        }
+        if (hi < 0) {
+            hi = nib;
+        } else {
+            if (count >= max_out) {
+                ok_out = false;
+                return 0;
+            }
+            out[count++] = static_cast<uint8_t>((hi << 4) | nib);
+            hi = -1;
+        }
+    }
+    if (hi >= 0 || count == 0) {
+        ok_out = false;
+        return 0;
+    }
+    ok_out = true;
+    return count;
+}
+
 MitmSniffer::MitmSniffer() {
     currentState = MitmState::MENU;
     targetType = TargetBmsType::NONE;
@@ -18,6 +98,7 @@ MitmSniffer::MitmSniffer() {
     pServer = nullptr;
     serial_rx_buf[0] = '\0';
     serial_rx_idx = 0;
+    pkt_seq = 0;
     charMap.clear();
     remoteToLocalMap.clear();
 }
@@ -28,12 +109,17 @@ void MitmSniffer::init() {
 }
 
 void MitmSniffer::update(uint32_t delta_ms) {
+    (void)delta_ms;
     if (Serial.available() > 0) {
         processSerialInput();
     }
-    
-    // Process TX Queue with 5ms pacing
-    if (currentState == MitmState::PROXYING && pServer != nullptr && pServer->getConnectedCount() > 0) {
+
+    const bool bms_connected = (pClient != nullptr && pClient->isConnected());
+    const bool app_connected = (pServer != nullptr && pServer->getConnectedCount() > 0);
+    statusLed.setState((bms_connected || app_connected) ? LED_STATE_CONNECTED : LED_STATE_ADV);
+
+    // Process TX Queue to connected Smartphone App with 5ms pacing
+    if (currentState == MitmState::PROXYING && app_connected) {
         std::lock_guard<std::mutex> lock(tx_mutex);
         if (!tx_queue.empty()) {
             if (millis() - last_tx_time_ms >= 5) {
@@ -44,13 +130,94 @@ void MitmSniffer::update(uint32_t delta_ms) {
                 pkt.pChar->notify();
             }
         }
-    } else if (currentState == MitmState::PROXYING && pServer != nullptr && pServer->getConnectedCount() == 0) {
+    } else if (currentState == MitmState::PROXYING && !app_connected) {
         std::lock_guard<std::mutex> lock(tx_mutex);
         tx_queue.clear();
     }
 }
 
+void MitmSniffer::emitStateJson(const char* event) const {
+    const int bms_conn = (pClient != nullptr && pClient->isConnected()) ? 1 : 0;
+    const int app_conn = (pServer != nullptr && pServer->getConnectedCount() > 0) ? 1 : 0;
+    Serial.print("MITM_STATE:{\"state\":\"");
+    Serial.print(state_to_slug(currentState));
+    Serial.print("\",\"target\":\"");
+    Serial.print(target_to_slug(targetType));
+    Serial.printf("\",\"bms_conn\":%d,\"app_conn\":%d,\"jk_hack\":%d,\"log\":%u,\"api\":%d,\"seq\":%lu,\"heap\":%u",
+                  bms_conn, app_conn, jk_auth_hack ? 1 : 0,
+                  (unsigned)mitm_log_level, g_api_mode ? 1 : 0,
+                  (unsigned long)pkt_seq, (unsigned)ESP.getFreeHeap());
+    if (event && event[0]) {
+        Serial.print(",\"event\":\"");
+        print_json_escaped(event);
+        Serial.print("\"");
+    }
+    Serial.println("}");
+}
+
+void MitmSniffer::emitScanJson() const {
+    Serial.printf("MITM_SCAN:{\"target\":\"%s\",\"count\":%u,\"devices\":[",
+                  target_to_slug(targetType), (unsigned)scannedDevices.size());
+    for (size_t i = 0; i < scannedDevices.size(); i++) {
+        if (i > 0) Serial.write(',');
+        Serial.printf("{\"idx\":%u,\"name\":\"", (unsigned)i);
+        print_json_escaped(scannedDevices[i].name.c_str());
+        Serial.printf("\",\"mac\":\"%s\",\"rssi\":%d}",
+                      scannedDevices[i].address.toString().c_str(),
+                      scannedDevices[i].rssi);
+    }
+    Serial.println("]}");
+}
+
+void MitmSniffer::emitPacketEvent(const char* dir, const char* human_prefix,
+                                  const char* uuid_str, const uint8_t* data, size_t length) {
+    if (!data || length == 0) return;
+
+    // Suppress JK BMS 'AT\r\n' UART module pings unless verbose log 3 is active
+    if (mitm_log_level < 3 && length == 4 &&
+        data[0] == 0x41 && data[1] == 0x54 && data[2] == 0x0D && data[3] == 0x0A) {
+        return;
+    }
+
+    uint32_t seq = ++mitmSniffer.pkt_seq;
+    statusLed.triggerActivity(0xFFFF00, 35); // Short yellow BLE activity flash
+
+    if (g_api_mode) {
+        Serial.printf("MITM_EVT:{\"seq\":%lu,\"ts\":%lu,\"dir\":\"%s\",\"target\":\"%s\",\"uuid\":\"%s\",\"len\":%u,\"hex\":\"",
+                      (unsigned long)seq,
+                      (unsigned long)millis(),
+                      dir ? dir : "unk",
+                      target_to_slug(mitmSniffer.targetType),
+                      (uuid_str && uuid_str[0]) ? uuid_str : "",
+                      (unsigned)length);
+        char chunk[65];
+        static const char kHex[] = "0123456789ABCDEF";
+        size_t pos = 0;
+        for (size_t i = 0; i < length; i++) {
+            chunk[pos++] = kHex[(data[i] >> 4) & 0x0F];
+            chunk[pos++] = kHex[data[i] & 0x0F];
+            if (pos >= 64) {
+                chunk[pos] = '\0';
+                Serial.print(chunk);
+                pos = 0;
+            }
+        }
+        if (pos > 0) {
+            chunk[pos] = '\0';
+            Serial.print(chunk);
+        }
+        Serial.println("\"}");
+    } else if (human_prefix) {
+        printHex(human_prefix, data, length);
+    }
+}
+
 void MitmSniffer::printMenu() {
+    currentState = MitmState::MENU;
+    if (g_api_mode) {
+        emitStateJson("menu");
+        return;
+    }
     Serial.println("\n==================================");
     Serial.println("  BMS MITM PROXY SNIFFER");
     Serial.println("==================================");
@@ -65,11 +232,12 @@ void MitmSniffer::printMenu() {
     Serial.println("log 1: Show writes only (Smart mode)");
     Serial.println("log 2: Show all decoded commands");
     Serial.println("log 3: Show full Hex dumps");
+    Serial.println("mitm <scan|connect|disconnect|inject|jkhack|status>: Direct API CLI");
+    Serial.println("api <on|off>: Toggle NDJSON machine output");
     Serial.println("mode <jbd|ant|jk|daly>: Switch to BMS Simulator");
     Serial.println("reboot: Restart proxy");
     Serial.println("==================================");
     Serial.print("Choice: ");
-    currentState = MitmState::MENU;
 }
 
 void MitmSniffer::processSerialInput() {
@@ -91,12 +259,283 @@ void MitmSniffer::processSerialInput() {
     }
 }
 
+bool MitmSniffer::parseTargetType(const char* tok, TargetBmsType& out_type) const {
+    if (!tok || !tok[0]) return false;
+    if (strcasecmp(tok, "jbd") == 0 || strcmp(tok, "1") == 0) {
+        out_type = TargetBmsType::JBD;
+        return true;
+    }
+    if (strcasecmp(tok, "ant") == 0 || strcmp(tok, "2") == 0) {
+        out_type = TargetBmsType::ANT;
+        return true;
+    }
+    if (strcasecmp(tok, "jk") == 0 || strcmp(tok, "3") == 0) {
+        out_type = TargetBmsType::JK;
+        return true;
+    }
+    if (strcasecmp(tok, "daly") == 0 || strcmp(tok, "4") == 0) {
+        out_type = TargetBmsType::DALY;
+        return true;
+    }
+    return false;
+}
+
+bool MitmSniffer::injectPacket(bool to_bms, const uint8_t* data, size_t len) {
+    if (!data || len == 0) return false;
+
+    if (to_bms) {
+        if (pClient == nullptr || !pClient->isConnected()) {
+            if (g_api_mode) Serial.println("MITM_ACK:{\"ok\":false,\"err\":\"bms_not_connected\"}");
+            else Serial.println("[MITM] Cannot inject to BMS: physical BMS not connected.");
+            return false;
+        }
+        NimBLERemoteCharacteristic* pRemote = nullptr;
+        for (const auto& kv : charMap) {
+            if (kv.second && kv.second->getUUID().equals(targetWriteUUID)) {
+                pRemote = kv.second;
+                break;
+            }
+        }
+        if (!pRemote) {
+            for (const auto& kv : charMap) {
+                if (kv.second && (kv.second->canWriteNoResponse() || kv.second->canWrite())) {
+                    pRemote = kv.second;
+                    break;
+                }
+            }
+        }
+        if (!pRemote) {
+            if (g_api_mode) Serial.println("MITM_ACK:{\"ok\":false,\"err\":\"no_writable_char\"}");
+            else Serial.println("[MITM] No writable remote characteristic mapped.");
+            return false;
+        }
+
+        bool response = !pRemote->canWriteNoResponse() && pRemote->canWrite();
+        bool ok = pRemote->writeValue(data, len, response);
+        if (!ok) {
+            ok = pRemote->writeValue(data, len, !response);
+        }
+        if (ok) {
+            std::string ustr = pRemote->getUUID().toString();
+            emitPacketEvent("inj2bms", "INJ -> BMS", ustr.c_str(), data, len);
+            if (g_api_mode) {
+                Serial.printf("MITM_ACK:{\"ok\":true,\"target\":\"bms\",\"len\":%u}\n", (unsigned)len);
+            }
+        } else {
+            if (g_api_mode) Serial.println("MITM_ACK:{\"ok\":false,\"err\":\"gatt_write_failed\"}");
+            else Serial.println("[MITM] GATT write to physical BMS failed.");
+        }
+        return ok;
+    } else {
+        if (pServer == nullptr || pServer->getConnectedCount() == 0) {
+            if (g_api_mode) Serial.println("MITM_ACK:{\"ok\":false,\"err\":\"app_not_connected\"}");
+            else Serial.println("[MITM] Cannot inject to App: no BLE client connected.");
+            return false;
+        }
+        NimBLEService* pLocalSvc = pServer->getServiceByUUID(targetServiceUUID);
+        NimBLECharacteristic* pNotifyChar = pLocalSvc ? pLocalSvc->getCharacteristic(targetNotifyUUID) : nullptr;
+        if (!pNotifyChar) {
+            if (g_api_mode) Serial.println("MITM_ACK:{\"ok\":false,\"err\":\"no_notify_char\"}");
+            else Serial.println("[MITM] Local notify characteristic not available.");
+            return false;
+        }
+        {
+            std::lock_guard<std::mutex> lock(tx_mutex);
+            if (tx_queue.size() >= MITM_MAX_TX_QUEUE) {
+                if (g_api_mode) Serial.println("MITM_ACK:{\"ok\":false,\"err\":\"tx_queue_full\"}");
+                return false;
+            }
+            ProxyTxPacket pkt;
+            pkt.pChar = pNotifyChar;
+            pkt.data.assign(data, data + len);
+            tx_queue.push_back(std::move(pkt));
+        }
+        std::string ustr = pNotifyChar->getUUID().toString();
+        emitPacketEvent("inj2app", "INJ -> APP", ustr.c_str(), data, len);
+        if (g_api_mode) {
+            Serial.printf("MITM_ACK:{\"ok\":true,\"target\":\"app\",\"len\":%u}\n", (unsigned)len);
+        }
+        return true;
+    }
+}
+
+bool MitmSniffer::handleMitmApiCommand(const char* line) {
+    if (strncasecmp(line, "mitm", 4) != 0 ||
+        (line[4] != '\0' && !isspace(static_cast<unsigned char>(line[4])))) {
+        return false;
+    }
+
+    const char* p = line + 4;
+    while (*p && isspace(static_cast<unsigned char>(*p))) p++;
+    if (*p == '\0' || strcasecmp(p, "status") == 0) {
+        emitStateJson();
+        return true;
+    }
+
+    // Copy subcommand token
+    char sub[24];
+    size_t si = 0;
+    while (*p && !isspace(static_cast<unsigned char>(*p)) && si < sizeof(sub) - 1) {
+        sub[si++] = *p++;
+    }
+    sub[si] = '\0';
+    while (*p && isspace(static_cast<unsigned char>(*p))) p++;
+
+    if (strcasecmp(sub, "scan") == 0) {
+        char tbuf[16] = {0};
+        size_t ti = 0;
+        while (*p && !isspace(static_cast<unsigned char>(*p)) && ti < sizeof(tbuf) - 1) {
+            tbuf[ti++] = *p++;
+        }
+        tbuf[ti] = '\0';
+        while (*p && isspace(static_cast<unsigned char>(*p))) p++;
+
+        TargetBmsType newType = targetType;
+        if (tbuf[0] != '\0') {
+            if (!parseTargetType(tbuf, newType)) {
+                Serial.println("MITM_ACK:{\"ok\":false,\"err\":\"invalid_target\",\"hint\":\"jbd|ant|jk|daly\"}");
+                return true;
+            }
+        } else if (newType == TargetBmsType::NONE) {
+            Serial.println("MITM_ACK:{\"ok\":false,\"err\":\"target_required\",\"hint\":\"mitm scan <jbd|ant|jk|daly> [sec]\"}");
+            return true;
+        }
+
+        uint32_t dur = 5;
+        if (*p) {
+            long d = strtol(p, nullptr, 10);
+            if (d >= 1 && d <= 15) dur = static_cast<uint32_t>(d);
+        }
+
+        disconnectTarget(false);
+        targetType = newType;
+        setTargetUUIDs();
+        startScanning(dur);
+        return true;
+    }
+
+    if (strcasecmp(sub, "connect") == 0) {
+        if (!*p) {
+            Serial.println("MITM_ACK:{\"ok\":false,\"err\":\"missing_target\",\"hint\":\"mitm connect <idx|MAC>\"}");
+            return true;
+        }
+        if (targetType == TargetBmsType::NONE) {
+            Serial.println("MITM_ACK:{\"ok\":false,\"err\":\"select_type_first\",\"hint\":\"mitm scan <jbd|ant|jk|daly>\"}");
+            return true;
+        }
+        if (pServer == nullptr) {
+            setupProxyServer();
+            pClient = NimBLEDevice::createClient();
+            pClient->setClientCallbacks(this);
+        } else if (pClient && pClient->isConnected()) {
+            disconnectTarget(false);
+        }
+
+        char arg[32] = {0};
+        size_t ai = 0;
+        while (*p && !isspace(static_cast<unsigned char>(*p)) && ai < sizeof(arg) - 1) {
+            arg[ai++] = *p++;
+        }
+        arg[ai] = '\0';
+
+        // Check if integer index into scannedDevices
+        char* endptr = nullptr;
+        long idx = strtol(arg, &endptr, 10);
+        if (endptr != arg && *endptr == '\0') {
+            if (idx < 0 || static_cast<size_t>(idx) >= scannedDevices.size()) {
+                Serial.println("MITM_ACK:{\"ok\":false,\"err\":\"index_out_of_range\"}");
+                return true;
+            }
+            connectToTarget(scannedDevices[static_cast<size_t>(idx)].address);
+            return true;
+        }
+
+        // Otherwise treat as MAC address; prefer matching entry in scannedDevices to preserve BLE random/public address type
+        std::string mac_lc(arg);
+        for (char& ch : mac_lc) ch = static_cast<char>(tolower(static_cast<unsigned char>(ch)));
+        for (const auto& d : scannedDevices) {
+            if (d.address.toString() == mac_lc) {
+                connectToTarget(d.address);
+                return true;
+            }
+        }
+        if (strlen(arg) == 17 && arg[2] == ':' && arg[5] == ':') {
+            connectToTarget(NimBLEAddress(mac_lc, BLE_ADDR_PUBLIC));
+        } else {
+            Serial.println("MITM_ACK:{\"ok\":false,\"err\":\"invalid_mac_or_index\"}");
+        }
+        return true;
+    }
+
+    if (strcasecmp(sub, "disconnect") == 0 || strcasecmp(sub, "stop") == 0) {
+        disconnectTarget(false);
+        if (g_api_mode) {
+            emitStateJson("disconnected");
+        } else {
+            Serial.println("[MITM] Disconnected from target.");
+        }
+        return true;
+    }
+
+    if (strcasecmp(sub, "jkhack") == 0) {
+        if (!*p || strcasecmp(p, "toggle") == 0) {
+            jk_auth_hack = !jk_auth_hack;
+        } else if (strcasecmp(p, "on") == 0 || strcmp(p, "1") == 0) {
+            jk_auth_hack = true;
+        } else if (strcasecmp(p, "off") == 0 || strcmp(p, "0") == 0) {
+            jk_auth_hack = false;
+        } else {
+            Serial.println("MITM_ACK:{\"ok\":false,\"err\":\"usage: mitm jkhack <on|off|toggle>\"}");
+            return true;
+        }
+        if (g_api_mode) {
+            Serial.printf("MITM_ACK:{\"ok\":true,\"cmd\":\"jkhack\",\"jk_hack\":%d}\n", jk_auth_hack ? 1 : 0);
+        } else {
+            Serial.printf("JK Auth Hack is now %s\n", jk_auth_hack ? "ON" : "OFF");
+        }
+        return true;
+    }
+
+    if (strcasecmp(sub, "inject") == 0) {
+        char dir_tok[12] = {0};
+        size_t di = 0;
+        while (*p && !isspace(static_cast<unsigned char>(*p)) && di < sizeof(dir_tok) - 1) {
+            dir_tok[di++] = *p++;
+        }
+        dir_tok[di] = '\0';
+        while (*p && isspace(static_cast<unsigned char>(*p))) p++;
+
+        bool to_bms = false;
+        if (strcasecmp(dir_tok, "bms") == 0) {
+            to_bms = true;
+        } else if (strcasecmp(dir_tok, "app") == 0) {
+            to_bms = false;
+        } else {
+            Serial.println("MITM_ACK:{\"ok\":false,\"err\":\"usage: mitm inject <bms|app> <hex>\"}");
+            return true;
+        }
+
+        uint8_t payload[310];
+        bool hex_ok = false;
+        size_t plen = parse_hex_bytes(p, payload, sizeof(payload), hex_ok);
+        if (!hex_ok || plen == 0) {
+            Serial.println("MITM_ACK:{\"ok\":false,\"err\":\"invalid_hex_payload\"}");
+            return true;
+        }
+        injectPacket(to_bms, payload, plen);
+        return true;
+    }
+
+    Serial.println("MITM_ACK:{\"ok\":false,\"err\":\"unknown_mitm_subcommand\"}");
+    return true;
+}
+
 void MitmSniffer::handleInput(const char* raw_line) {
     if (!raw_line) return;
     while (*raw_line && isspace(static_cast<unsigned char>(*raw_line))) {
         raw_line++;
     }
-    char line[128];
+    char line[680];
     strncpy(line, raw_line, sizeof(line) - 1);
     line[sizeof(line) - 1] = '\0';
     size_t len = strlen(line);
@@ -105,75 +544,103 @@ void MitmSniffer::handleInput(const char* raw_line) {
     }
     if (len == 0) return;
 
-    // Global commands (work in ALL states; 'json' is completely silent with no echo)
+    // Global silent fast-path: 'json' works in ALL states with zero echo
     if (strcasecmp(line, "json") == 0) {
-        const char* tname = targetType == TargetBmsType::JBD  ? "jbd"  :
-                            targetType == TargetBmsType::ANT  ? "ant"  :
-                            targetType == TargetBmsType::JK   ? "jk"   :
-                            targetType == TargetBmsType::DALY ? "daly" : "none";
-        Serial.printf("JSON:{\"bms\":\"mitm\",\"state\":%d,\"target\":\"%s\",\"log\":%u,\"jk_hack\":%d,\"heap\":%u}\n",
-            (int)currentState, tname, (unsigned)mitm_log_level, jk_auth_hack ? 1 : 0, (unsigned)ESP.getFreeHeap());
+        const int bms_conn = (pClient != nullptr && pClient->isConnected()) ? 1 : 0;
+        const int app_conn = (pServer != nullptr && pServer->getConnectedCount() > 0) ? 1 : 0;
+        Serial.printf("JSON:{\"bms\":\"mitm\",\"state\":%d,\"state_name\":\"%s\",\"target\":\"%s\",\"bms_conn\":%d,\"app_conn\":%d,\"log\":%u,\"jk_hack\":%d,\"api\":%d,\"seq\":%lu,\"heap\":%u}\n",
+                      (int)currentState,
+                      state_to_slug(currentState),
+                      target_to_slug(targetType),
+                      bms_conn,
+                      app_conn,
+                      (unsigned)mitm_log_level,
+                      jk_auth_hack ? 1 : 0,
+                      g_api_mode ? 1 : 0,
+                      (unsigned long)pkt_seq,
+                      (unsigned)ESP.getFreeHeap());
         return;
-    } else if (strncasecmp(line, "log ", 4) == 0) {
+    }
+
+    if (strncasecmp(line, "log ", 4) == 0) {
         int lvl = atoi(line + 4);
         if (lvl < 0) lvl = 0;
         else if (lvl > 3) lvl = 3;
         mitm_log_level = static_cast<uint8_t>(lvl);
-        Serial.printf("Log level set to %u\n", (unsigned)mitm_log_level);
+        if (g_api_mode) {
+            Serial.printf("MITM_ACK:{\"ok\":true,\"cmd\":\"log\",\"log\":%u}\n", (unsigned)mitm_log_level);
+        } else {
+            Serial.printf("Log level set to %u\n", (unsigned)mitm_log_level);
+        }
         return;
-    } else if (strcasecmp(line, "reboot") == 0) {
+    }
+
+    if (strcasecmp(line, "reboot") == 0) {
         ESP.restart();
         return;
     }
 
+    // Global commands: 'api <on|off>', 'mode <...>', 'heap', 'sim reset all'
     if (mode_handle_global_cli(line)) {
         return;
     }
 
-    if (currentState == MitmState::MENU) {
-        Serial.println(line);
-        if (strcasecmp(line, "help") == 0 || strcasecmp(line, "h") == 0 || strcmp(line, "?") == 0) {
-            printMenu();
-            return;
-        } else if (strcasecmp(line, "j") == 0) {
-            jk_auth_hack = !jk_auth_hack;
-            Serial.printf("JK Auth Hack is now %s\n", jk_auth_hack ? "ON" : "OFF");
-            return;
-        }
+    // Stateless 'mitm ...' commands work in EVERY state (MENU, SELECT_DEVICE, PROXYING)
+    if (handleMitmApiCommand(line)) {
+        return;
+    }
 
-        char* endptr = nullptr;
-        long choice = strtol(line, &endptr, 10);
-        if (endptr == line || *endptr != '\0') {
-            choice = -1;
-        }
-        switch (choice) {
-            case 1: targetType = TargetBmsType::JBD; Serial.println("Selected JBD"); break;
-            case 2: targetType = TargetBmsType::ANT; Serial.println("Selected ANT"); break;
-            case 3: targetType = TargetBmsType::JK; Serial.println("Selected JK"); break;
-            case 4: targetType = TargetBmsType::DALY; Serial.println("Selected Daly"); break;
-            default:
-                Serial.println("Invalid choice. Type 'help' for menu.");
-                return;
-        }
-        
-        setTargetUUIDs();
-        startScanning();
-    } else if (currentState == MitmState::SELECT_DEVICE) {
-        Serial.println(line);
-        if (strcasecmp(line, "r") == 0) {
-            startScanning();
-            return;
-        } else if (strcasecmp(line, "help") == 0 || strcasecmp(line, "h") == 0 || strcmp(line, "?") == 0) {
-            Serial.println("Commands: [number] connect, 'r' rescan, 'log 0-3' change logging, 'mode <bms>' switch simulator, 'reboot' restart.");
-            return;
-        }
-
-        char* endptr = nullptr;
-        long choice = strtol(line, &endptr, 10);
-        if (endptr != line && *endptr == '\0' && choice >= 0 && static_cast<size_t>(choice) < scannedDevices.size()) {
-            connectToTarget(scannedDevices[static_cast<size_t>(choice)].address);
+    // Toggle JK auth hack ('j') works in EVERY state too
+    if (strcasecmp(line, "j") == 0) {
+        jk_auth_hack = !jk_auth_hack;
+        if (g_api_mode) {
+            Serial.printf("MITM_ACK:{\"ok\":true,\"cmd\":\"jkhack\",\"jk_hack\":%d}\n", jk_auth_hack ? 1 : 0);
         } else {
-            Serial.println("Invalid choice. Select from list or 'r' to rescan.");
+            Serial.printf("JK Auth Hack is now %s\n", jk_auth_hack ? "ON" : "OFF");
+        }
+        return;
+    }
+
+    if (strcasecmp(line, "help") == 0 || strcasecmp(line, "h") == 0 || strcmp(line, "?") == 0) {
+        if (g_api_mode) {
+            mode_set_api_mode(false, false); // Typing 'help' in a human terminal exits API mode automatically
+        }
+        printMenu();
+        return;
+    }
+
+    if (currentState == MitmState::MENU) {
+        if (!g_api_mode) Serial.println(line);
+        TargetBmsType chosen = TargetBmsType::NONE;
+        if (!parseTargetType(line, chosen)) {
+            if (!g_api_mode) Serial.println("Invalid choice. Type 'help' for menu.");
+            else Serial.println("MITM_ACK:{\"ok\":false,\"err\":\"invalid_choice\"}");
+            return;
+        }
+        targetType = chosen;
+        if (!g_api_mode) {
+            Serial.printf("Selected %s\n",
+                          targetType == TargetBmsType::JBD  ? "JBD" :
+                          targetType == TargetBmsType::ANT  ? "ANT" :
+                          targetType == TargetBmsType::JK   ? "JK"  : "Daly");
+        }
+        setTargetUUIDs();
+        startScanning(5);
+    } else if (currentState == MitmState::SELECT_DEVICE || currentState == MitmState::PROXYING) {
+        if (!g_api_mode) Serial.println(line);
+        if (strcasecmp(line, "r") == 0) {
+            disconnectTarget(false);
+            startScanning(5);
+            return;
+        }
+        if (currentState == MitmState::SELECT_DEVICE) {
+            char* endptr = nullptr;
+            long choice = strtol(line, &endptr, 10);
+            if (endptr != line && *endptr == '\0' && choice >= 0 && static_cast<size_t>(choice) < scannedDevices.size()) {
+                connectToTarget(scannedDevices[static_cast<size_t>(choice)].address);
+            } else if (!g_api_mode) {
+                Serial.println("Invalid choice. Select from list or 'r' to rescan.");
+            }
         }
     }
 }
@@ -201,42 +668,70 @@ void MitmSniffer::setTargetUUIDs() {
     }
 }
 
-void MitmSniffer::startScanning() {
+void MitmSniffer::disconnectTarget(bool back_to_menu) {
+    if (NimBLEDevice::getInitialized()) {
+        NimBLEAdvertising* pAdv = NimBLEDevice::getAdvertising();
+        if (pAdv && pAdv->isAdvertising()) {
+            pAdv->stop();
+        }
+    }
+    if (pClient != nullptr && pClient->isConnected()) {
+        pClient->disconnect();
+    }
+    charMap.clear();
+    remoteToLocalMap.clear();
+    jk_rx_buffer.clear();
+    {
+        std::lock_guard<std::mutex> lock(tx_mutex);
+        tx_queue.clear();
+    }
+    currentState = back_to_menu ? MitmState::MENU :
+                   (scannedDevices.empty() ? MitmState::MENU : MitmState::SELECT_DEVICE);
+}
+
+void MitmSniffer::startScanning(uint32_t duration_sec) {
     if (pServer == nullptr) {
-        setupProxyServer(); // Initialize NimBLE, Server, and Service statically
-        
+        setupProxyServer();
         pClient = NimBLEDevice::createClient();
         pClient->setClientCallbacks(this);
     }
 
     currentState = MitmState::SCANNING;
     scannedDevices.clear();
-    
-    Serial.println("Scanning for 5 seconds...");
-    
+
+    if (!g_api_mode) {
+        Serial.printf("Scanning for %lu seconds...\n", (unsigned long)duration_sec);
+    } else {
+        emitStateJson("scan_start");
+    }
+
     pBLEScan = NimBLEDevice::getScan();
     pBLEScan->setAdvertisedDeviceCallbacks(this);
     pBLEScan->setActiveScan(true);
     pBLEScan->setInterval(100);
     pBLEScan->setWindow(99);
-    
-    pBLEScan->start(5, false);
+
+    pBLEScan->start(duration_sec, false);
     pBLEScan->clearResults();
-    
+
     currentState = MitmState::SELECT_DEVICE;
-    
-    Serial.println("\nScan complete. Found devices:");
-    if (scannedDevices.empty()) {
-        Serial.println("No devices found matching target BMS UUID. Press 'r' to rescan.");
+
+    if (g_api_mode) {
+        emitScanJson();
     } else {
-        for (size_t i = 0; i < scannedDevices.size(); i++) {
-            Serial.printf("[%d] %s (%s) - RSSI: %d\n", 
-                          i, 
-                          scannedDevices[i].name.c_str(), 
-                          scannedDevices[i].address.toString().c_str(), 
-                          scannedDevices[i].rssi);
+        Serial.println("\nScan complete. Found devices:");
+        if (scannedDevices.empty()) {
+            Serial.println("No devices found. Press 'r' to rescan.");
+        } else {
+            for (size_t i = 0; i < scannedDevices.size(); i++) {
+                Serial.printf("[%u] %s (%s) - RSSI: %d\n",
+                              (unsigned)i,
+                              scannedDevices[i].name.c_str(),
+                              scannedDevices[i].address.toString().c_str(),
+                              scannedDevices[i].rssi);
+            }
+            Serial.println("Enter number to connect, or 'r' to rescan:");
         }
-        Serial.println("Enter number to connect, or 'r' to rescan:");
     }
 }
 
@@ -253,8 +748,6 @@ void MitmSniffer::onResult(NimBLEAdvertisedDevice* advertisedDevice) {
         }
     }
 
-    // Some BMS (like Daly) do not advertise their Service UUIDs.
-    // So we add unique discovered devices up to MITM_MAX_SCANNED_DEVICES and let the user pick.
     ScannedDevice dev;
     dev.address = addr;
     dev.name = advertisedDevice->haveName() ? advertisedDevice->getName() : "Unknown";
@@ -267,25 +760,33 @@ void MitmSniffer::onResult(NimBLEAdvertisedDevice* advertisedDevice) {
     scannedDevices.push_back(std::move(dev));
 }
 
-void MitmSniffer::connectToTarget(NimBLEAddress address) {
+bool MitmSniffer::connectToTarget(NimBLEAddress address) {
     currentState = MitmState::CONNECTING;
-    Serial.printf("Connecting to %s...\n", address.toString().c_str());
-    
+    if (!g_api_mode) {
+        Serial.printf("Connecting to %s...\n", address.toString().c_str());
+    }
+
     if (pClient->connect(address)) {
-        Serial.println("Connected to physical BMS!");
-        // --- MAP SERVICES AND CHARACTERISTICS ---
-        Serial.println("--- Mapping Physical BMS GATT Table ---");
+        if (!g_api_mode) {
+            Serial.println("Connected to physical BMS!");
+            Serial.println("--- Mapping Physical BMS GATT Table ---");
+        }
         charMap.clear();
         remoteToLocalMap.clear();
-        
+
         std::vector<NimBLERemoteService*>* pServices = pClient->getServices(true);
         if (pServices != nullptr) {
             for (auto pSvc : *pServices) {
                 NimBLEUUID svcUUID = pSvc->getUUID();
+                // Strictly map the active targetType's primary service UUID
+                if (!svcUUID.equals(targetServiceUUID)) {
+                    continue;
+                }
                 NimBLEService* pLocalSvc = pServer->getServiceByUUID(svcUUID);
-                
                 if (pLocalSvc != nullptr) {
-                    Serial.printf("Found Matching Service: %s\n", svcUUID.toString().c_str());
+                    if (!g_api_mode) {
+                        Serial.printf("Found Matching Service: %s\n", svcUUID.toString().c_str());
+                    }
                     std::vector<NimBLERemoteCharacteristic*>* pChars = pSvc->getCharacteristics(true);
                     if (pChars != nullptr) {
                         for (auto pRemoteChar : *pChars) {
@@ -293,15 +794,17 @@ void MitmSniffer::connectToTarget(NimBLEAddress address) {
                             if (pLocalChar != nullptr) {
                                 charMap[pLocalChar] = pRemoteChar;
                                 remoteToLocalMap[pRemoteChar] = pLocalChar;
-                                
-                                Serial.printf("  Mapped Characteristic: %s\n", pRemoteChar->getUUID().toString().c_str());
-                                
+
+                                if (!g_api_mode) {
+                                    Serial.printf("  Mapped Characteristic: %s\n", pRemoteChar->getUUID().toString().c_str());
+                                }
+
                                 if (pRemoteChar->canNotify()) {
                                     pRemoteChar->subscribe(true, notifyCallback);
-                                    Serial.println("    Subscribed to Notify");
+                                    if (!g_api_mode) Serial.println("    Subscribed to Notify");
                                 } else if (pRemoteChar->canIndicate()) {
                                     pRemoteChar->subscribe(false, notifyCallback);
-                                    Serial.println("    Subscribed to Indicate");
+                                    if (!g_api_mode) Serial.println("    Subscribed to Indicate");
                                 }
                             }
                         }
@@ -309,14 +812,18 @@ void MitmSniffer::connectToTarget(NimBLEAddress address) {
                 }
             }
         }
-        Serial.println("--- Mapping Complete ---");
-        
+        if (!g_api_mode) {
+            Serial.println("--- Mapping Complete ---");
+        }
+
         NimBLEAdvertising* pAdvertising = NimBLEDevice::getAdvertising();
-        
+        pAdvertising->stop();
+        pAdvertising->reset();
+
         std::string originalName;
         std::string originalMfgData = "";
         std::vector<std::pair<NimBLEUUID, std::string>> originalServiceData;
-        
+
         for (auto& d : scannedDevices) {
             if (d.address == address) {
                 originalName = d.name;
@@ -327,123 +834,147 @@ void MitmSniffer::connectToTarget(NimBLEAddress address) {
         }
 
         if (targetType == TargetBmsType::DALY) {
-            // For Daly (Red App), we MUST broadcast our OWN ESP32 MAC address in the name and Mfg Data
-            // If we just copy the original name, the app rejects us due to MAC mismatch.
             uint8_t mac[6];
             esp_read_mac(mac, ESP_MAC_BT);
-            
+
             char devName[30];
-            sprintf(devName, "DL-%02X%02X%02X%02X%02X%02X", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
-            
-            std::string mfgData = "";
-            mfgData += (char)0x06;
-            mfgData += (char)0x01;
-            mfgData += (char)0x00;
-            for(int i=0; i<6; i++) {
-                mfgData += (char)mac[i];
+            snprintf(devName, sizeof(devName), "DL-%02X%02X%02X%02X%02X%02X",
+                     mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+
+            std::string mfgData;
+            mfgData.reserve(11);
+            mfgData += static_cast<char>(0x06);
+            mfgData += static_cast<char>(0x01);
+            mfgData += static_cast<char>(0x00);
+            for (int i = 0; i < 6; i++) {
+                mfgData += static_cast<char>(mac[i]);
             }
-            mfgData += (char)0x44; // 'D'
-            mfgData += (char)0x4C; // 'L'
+            mfgData += static_cast<char>(0x44); // 'D'
+            mfgData += static_cast<char>(0x4C); // 'L'
 
             NimBLEDevice::setDeviceName(devName);
             pAdvertising->setName(devName);
             pAdvertising->setManufacturerData(mfgData);
-            
-            // Re-add the service UUID (Daly Red App checks this in advertising packets)
             pAdvertising->addServiceUUID(targetServiceUUID);
-            
         } else {
-            // For other BMS types, cloning the original name usually works fine
-            if (!originalName.empty()) {
-                NimBLEDevice::setDeviceName(originalName.c_str());
-                pAdvertising->setName(originalName.c_str());
-            }
-            if (originalMfgData.length() > 0) {
+            const char* advName = !originalName.empty() ? originalName.c_str() : "PROXY-BMS";
+            NimBLEDevice::setDeviceName(advName);
+            pAdvertising->setName(advName);
+            if (!originalMfgData.empty()) {
                 pAdvertising->setManufacturerData(originalMfgData);
             } else if (targetType == TargetBmsType::JK) {
-                // JK App absolutely requires JK Manufacturer Data
                 std::string jkMfg("\x4A\x4B\x00\x01", 4);
                 pAdvertising->setManufacturerData(jkMfg);
             }
             for (const auto& sd : originalServiceData) {
                 pAdvertising->setServiceData(sd.first, sd.second);
             }
-            
-            // Re-add the service UUID (essential for app filtering)
             pAdvertising->addServiceUUID(targetServiceUUID);
         }
-        
+
         pAdvertising->setScanResponse(true);
         pAdvertising->start();
-        Serial.printf("Proxy Server is now advertising as '%s'. Waiting for App to connect...\n", originalName.c_str());
         currentState = MitmState::PROXYING;
-        
+
+        if (g_api_mode) {
+            emitStateJson("connected");
+        } else {
+            Serial.printf("Proxy Server is now advertising as '%s'. Waiting for App to connect...\n",
+                          originalName.c_str());
+        }
+        return true;
     } else {
-        Serial.println("Failed to connect.");
-        currentState = MitmState::SELECT_DEVICE;
+        currentState = scannedDevices.empty() ? MitmState::MENU : MitmState::SELECT_DEVICE;
+        if (g_api_mode) {
+            emitStateJson("connect_failed");
+        } else {
+            Serial.println("Failed to connect.");
+        }
+        return false;
     }
 }
 
 void MitmSniffer::setupProxyServer() {
-    Serial.println("Initializing BLE Stack...");
-    
-    const char* proxyName = "PROXY-BMS";
-    switch(targetType) {
-        case TargetBmsType::JBD:  proxyName = "PROXY-JBD";  break;
-        case TargetBmsType::DALY: proxyName = "PROXY-DALY"; break;
-        case TargetBmsType::JK:   proxyName = "PROXY-JK";   break;
-        case TargetBmsType::ANT:  proxyName = "PROXY-ANT";  break;
-        default: break;
+    if (!g_api_mode) {
+        Serial.println("Initializing BLE Stack...");
     }
-    
-    NimBLEDevice::init(proxyName);
-    NimBLEDevice::setPower(ESP_PWR_LVL_P9); // Max TX power
+
+    NimBLEDevice::init("PROXY-BMS");
+    NimBLEDevice::setPower(ESP_PWR_LVL_P9);
     NimBLEDevice::setSecurityAuth(false, false, false);
     NimBLEDevice::setMTU(255);
-    
+
     pServer = NimBLEDevice::createServer();
     pServer->setCallbacks(this);
-    
-    // Create static services based on Target Type
-    if (targetType == TargetBmsType::JK || targetType == TargetBmsType::ANT) {
-        NimBLEService* pSvc = pServer->createService(targetServiceUUID);
-        NimBLECharacteristic* pChar = pSvc->createCharacteristic(targetWriteUUID, NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_NR | NIMBLE_PROPERTY::NOTIFY);
-        pChar->setCallbacks(this);
-        pSvc->start();
-    } else {
-        // JBD / DALY
-        NimBLEService* pSvc = pServer->createService(targetServiceUUID);
-        pSvc->createCharacteristic(targetNotifyUUID, NIMBLE_PROPERTY::NOTIFY);
-        NimBLECharacteristic* pChar = pSvc->createCharacteristic(targetWriteUUID, NIMBLE_PROPERTY::WRITE_NR | NIMBLE_PROPERTY::WRITE);
+
+    // Pre-register all 3 BMS GATT service families so target types can be switched live without rebooting:
+    // 1. ANT & JK (0xFFE0 / 0xFFE1)
+    {
+        NimBLEService* pSvc = pServer->createService(NimBLEUUID((uint16_t)0xFFE0));
+        NimBLECharacteristic* pChar = pSvc->createCharacteristic(
+            NimBLEUUID((uint16_t)0xFFE1),
+            NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_NR | NIMBLE_PROPERTY::NOTIFY);
         pChar->setCallbacks(this);
         pSvc->start();
     }
-    
-    pServer->start(); // Start server BEFORE scanning
+    // 2. JBD (0xFF00 / 0xFF01 Notify / 0xFF02 Write)
+    {
+        NimBLEService* pSvc = pServer->createService(NimBLEUUID("0000FF00-0000-1000-8000-00805F9B34FB"));
+        pSvc->createCharacteristic(NimBLEUUID("0000FF01-0000-1000-8000-00805F9B34FB"), NIMBLE_PROPERTY::NOTIFY);
+        NimBLECharacteristic* pChar = pSvc->createCharacteristic(
+            NimBLEUUID("0000FF02-0000-1000-8000-00805F9B34FB"),
+            NIMBLE_PROPERTY::WRITE_NR | NIMBLE_PROPERTY::WRITE);
+        pChar->setCallbacks(this);
+        pSvc->start();
+    }
+    // 3. Daly (0xFFF0 / 0xFFF1 Notify / 0xFFF2 Write)
+    {
+        NimBLEService* pSvc = pServer->createService(NimBLEUUID("0000FFF0-0000-1000-8000-00805F9B34FB"));
+        pSvc->createCharacteristic(NimBLEUUID("0000FFF1-0000-1000-8000-00805F9B34FB"), NIMBLE_PROPERTY::NOTIFY);
+        NimBLECharacteristic* pChar = pSvc->createCharacteristic(
+            NimBLEUUID("0000FFF2-0000-1000-8000-00805F9B34FB"),
+            NIMBLE_PROPERTY::WRITE_NR | NIMBLE_PROPERTY::WRITE);
+        pChar->setCallbacks(this);
+        pSvc->start();
+    }
+
+    pServer->start();
 }
 
 void MitmSniffer::onConnect(NimBLEClient* pClient) {
-    // Client connected to physical BMS
+    (void)pClient;
 }
 
 void MitmSniffer::onDisconnect(NimBLEClient* pClient) {
-    Serial.println("Disconnected from physical BMS.");
+    (void)pClient;
+    if (!g_api_mode) {
+        Serial.println("Disconnected from physical BMS.");
+    }
     if (currentState == MitmState::PROXYING) {
-        // if app is connected, we might want to drop it too
-        if (pServer->getConnectedCount() > 0) {
-            // we could drop connections but NimBLE API doesn't expose easy disconnect all
-        }
         printMenu();
     }
 }
 
 void MitmSniffer::onConnect(NimBLEServer* pServer, ble_gap_conn_desc* desc) {
-    Serial.println("App connected to Proxy!");
+    (void)pServer;
+    (void)desc;
+    if (g_api_mode) {
+        emitStateJson("app_connected");
+    } else {
+        Serial.println("App connected to Proxy!");
+    }
 }
 
 void MitmSniffer::onDisconnect(NimBLEServer* pServer) {
-    Serial.println("App disconnected from Proxy.");
-    NimBLEDevice::startAdvertising();
+    (void)pServer;
+    if (g_api_mode) {
+        emitStateJson("app_disconnected");
+    } else {
+        Serial.println("App disconnected from Proxy.");
+    }
+    if (currentState == MitmState::PROXYING) {
+        NimBLEDevice::startAdvertising();
+    }
 }
 
 void MitmSniffer::onRead(NimBLECharacteristic* pCharacteristic) {
@@ -453,26 +984,34 @@ void MitmSniffer::onRead(NimBLECharacteristic* pCharacteristic) {
         if (it->second->canRead()) {
             std::string val = it->second->readValue();
             pCharacteristic->setValue(val);
-            printHex("APP <- BMS (Read)", (const uint8_t*)val.data(), val.length());
+            std::string ustr = pCharacteristic->getUUID().toString();
+            emitPacketEvent("bms2app_read", "APP <- BMS (Read)", ustr.c_str(),
+                            reinterpret_cast<const uint8_t*>(val.data()), val.length());
         }
     }
 }
 
 void MitmSniffer::onWrite(NimBLECharacteristic* pCharacteristic) {
-    // App wrote to Proxy, forward to physical BMS
     std::string value = pCharacteristic->getValue();
     if (value.length() > 0) {
-        printHex("APP -> BMS", (const uint8_t*)value.data(), value.length());
-        
-        // HACK: Bypass JK App MAC-based encryption (now toggleable)
+        std::string ustr = pCharacteristic->getUUID().toString();
+        emitPacketEvent("app2bms", "APP -> BMS", ustr.c_str(),
+                        reinterpret_cast<const uint8_t*>(value.data()), value.length());
+
+        // Optional JK App MAC-based 0x97 authentication bypass
         if (mitmSniffer.jk_auth_hack && mitmSniffer.targetType == TargetBmsType::JK && value.length() == 20) {
             if ((uint8_t)value[0] == 0xAA && (uint8_t)value[1] == 0x55 && (uint8_t)value[4] == 0x97) {
-                Serial.println("Intercepted JK 0x97 command! Replacing encrypted payload with plaintext...");
-                uint8_t plain_97[20] = {0xAA, 0x55, 0x90, 0xEB, 0x97, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x11};
-                value = std::string((char*)plain_97, 20);
+                if (!g_api_mode) {
+                    Serial.println("Intercepted JK 0x97 command! Replacing encrypted payload with plaintext...");
+                }
+                static const uint8_t plain_97[20] = {
+                    0xAA, 0x55, 0x90, 0xEB, 0x97, 0x00, 0x00, 0x00, 0x00, 0x00,
+                    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x11
+                };
+                value.assign(reinterpret_cast<const char*>(plain_97), 20);
             }
         }
-        
+
         auto it = mitmSniffer.charMap.find(pCharacteristic);
         if (it != mitmSniffer.charMap.end() && it->second != nullptr &&
             mitmSniffer.pClient != nullptr && mitmSniffer.pClient->isConnected()) {
@@ -483,10 +1022,10 @@ void MitmSniffer::onWrite(NimBLECharacteristic* pCharacteristic) {
             } else if (pRemoteChar->canWrite()) {
                 response = true;
             }
-            if (!pRemoteChar->writeValue((const uint8_t*)value.data(), value.length(), response)) {
-                Serial.println("Write failed with preferred response type, trying fallback...");
-                if (!pRemoteChar->writeValue((const uint8_t*)value.data(), value.length(), !response)) {
-                    Serial.println("Write failed completely!");
+            if (!pRemoteChar->writeValue(reinterpret_cast<const uint8_t*>(value.data()), value.length(), response)) {
+                if (!g_api_mode) Serial.println("Write failed with preferred response type, trying fallback...");
+                if (!pRemoteChar->writeValue(reinterpret_cast<const uint8_t*>(value.data()), value.length(), !response)) {
+                    if (!g_api_mode) Serial.println("Write failed completely!");
                 }
             }
         }
@@ -494,15 +1033,28 @@ void MitmSniffer::onWrite(NimBLECharacteristic* pCharacteristic) {
 }
 
 void MitmSniffer::onSubscribe(NimBLECharacteristic* pCharacteristic, ble_gap_conn_desc* desc, uint16_t subValue) {
+    (void)pCharacteristic;
+    (void)desc;
     if (subValue != 0) {
-        Serial.println("App subscribed to Proxy notifications.");
+        if (g_api_mode) {
+            emitStateJson("app_subscribed");
+        } else {
+            Serial.println("App subscribed to Proxy notifications.");
+        }
     }
 }
 
-void MitmSniffer::notifyCallback(NimBLERemoteCharacteristic* pBLERemoteCharacteristic, uint8_t* pData, size_t length, bool isNotify) {
+void MitmSniffer::notifyCallback(NimBLERemoteCharacteristic* pBLERemoteCharacteristic,
+                                 uint8_t* pData, size_t length, bool isNotify) {
+    (void)isNotify;
+    if (!pData || length == 0) return;
+
+    // Always capture & emit BMS -> App notifications (enables Direct AI-to-Physical-BMS Probing without a phone!)
+    std::string ustr = pBLERemoteCharacteristic ? pBLERemoteCharacteristic->getUUID().toString() : "";
+    emitPacketEvent("bms2app", "BMS -> APP", ustr.c_str(), pData, length);
+
+    // Forward to smartphone app if one is connected
     if (mitmSniffer.pServer != nullptr && mitmSniffer.pServer->getConnectedCount() > 0) {
-        // Physical BMS notified Client, forward to App
-        printHex("BMS -> APP", pData, length);
         auto it = mitmSniffer.remoteToLocalMap.find(pBLERemoteCharacteristic);
         if (it != mitmSniffer.remoteToLocalMap.end() && it->second != nullptr) {
             std::lock_guard<std::mutex> lock(mitmSniffer.tx_mutex);
@@ -518,11 +1070,9 @@ void MitmSniffer::notifyCallback(NimBLERemoteCharacteristic* pBLERemoteCharacter
 
 static const char* getJkRegisterName(uint8_t cmd) {
     switch(cmd) {
-        // Smart Sleep
         case 0x01: return "Smart Sleep Volt.";
         case 0x2D: return "SmartSleep";
         case 0x39: return "Smart Sleep Time";
-        // Voltage Protection
         case 0x02: return "Cell UVP";
         case 0x03: return "Cell UVPR";
         case 0x04: return "Cell OVP";
@@ -532,13 +1082,11 @@ static const char* getJkRegisterName(uint8_t cmd) {
         case 0x09: return "Cell RCV";
         case 0x0A: return "Cell RFV";
         case 0x0B: return "PwrOff Volt.";
-        // Active Balancer
         case 0x06: return "Bal. Delta Volt.";
         case 0x13: return "Max. Bal. Current";
         case 0x1F: return "Balancer Switch";
         case 0x22: return "Bal. Start Volt.";
         case 0x23: return "Con. WireRes. Params";
-        // Current Protection
         case 0x0C: return "Continued ChgCurr.";
         case 0x0D: return "Chg OCP Delay";
         case 0x0E: return "Chg OCPR Time";
@@ -547,10 +1095,8 @@ static const char* getJkRegisterName(uint8_t cmd) {
         case 0x11: return "Dsg OCPR Time";
         case 0x33: return "Discharge OCP 2";
         case 0x34: return "Discharge OCP 3";
-        // ShortCircuit Protection
         case 0x12: return "SCPR Timer";
         case 0x21: return "SCP Delay";
-        // Temperatur Protection
         case 0x14: return "Charge OTP";
         case 0x15: return "Charge OTPR";
         case 0x16: return "Discharge OTP";
@@ -560,7 +1106,6 @@ static const char* getJkRegisterName(uint8_t cmd) {
         case 0x1A: return "CMOS OTP";
         case 0x1B: return "CMOS OTPR";
         case 0x28: return "Disable Temp-Sensor";
-        // Core Params & Control
         case 0x1C: return "Cell Count";
         case 0x1D: return "ChgMOS Switch";
         case 0x1E: return "DsgMOS Switch";
@@ -568,7 +1113,6 @@ static const char* getJkRegisterName(uint8_t cmd) {
         case 0x2B: return "LCD Always On";
         case 0x2E: return "Dis-Limiter";
         case 0x6B: return "Emergency Switch";
-        // Alarm & Emergency
         case 0x32: return "Intermittent alarm";
         case 0xA9: return "LCD Buzzer Trigger";
         case 0xAC: return "LCD Buzzer Trigger Val.";
@@ -577,7 +1121,6 @@ static const char* getJkRegisterName(uint8_t cmd) {
         case 0xAE: return "DRY1 Trigger Val.";
         case 0xAF: return "DRY1 Release Val.";
         case 0xB5: return "Emerg. Time";
-        // Data & Communications
         case 0x24: return "Device Address";
         case 0x2F: return "Timed Stored Data";
         case 0xB2: return "Data Store Period";
@@ -586,11 +1129,9 @@ static const char* getJkRegisterName(uint8_t cmd) {
         case 0xA6: return "CAN Protocol No.";
         case 0xA5: return "UART1 Protocol No.";
         case 0xA8: return "UART2 Protocol No.";
-        // Charge Controll
         case 0x30: return "Charge Float Mode";
         case 0xB3: return "RCV Time";
         case 0xB4: return "RFV Time";
-        // Factory / Quick
         case 0x64: return "Volt. Calibration";
         case 0x67: return "Curr. Calibration";
         case 0x68: return "Preset NMC/NCA";
@@ -603,14 +1144,13 @@ static const char* getJkRegisterName(uint8_t cmd) {
 
 void MitmSniffer::printHex(const char* prefix, const uint8_t* data, size_t length) {
     if (mitm_log_level == 0) return;
-    
-    // Suppress JK BMS 'AT\r\n' UART pings to BLE module to prevent console spam
+
     if (length == 4 && data[0] == 0x41 && data[1] == 0x54 && data[2] == 0x0D && data[3] == 0x0A) {
         return;
     }
 
     if (mitm_log_level >= 3) {
-        Serial.printf("%s [%d]: ", prefix, length);
+        Serial.printf("%s [%u]: ", prefix, (unsigned)length);
         size_t print_len = (length > 32) ? 32 : length;
         for (size_t i = 0; i < print_len; i++) {
             Serial.printf("%02X ", data[i]);
@@ -620,13 +1160,12 @@ void MitmSniffer::printHex(const char* prefix, const uint8_t* data, size_t lengt
         }
         Serial.println();
     }
-    
-    // HACK: Decode BMS protocols for readability if log level is 1 or 2
+
     if (mitmSniffer.targetType == TargetBmsType::DALY && length >= 8) {
         uint8_t addr = data[0];
         uint8_t func = data[1];
-        bool isApp = (prefix[0] == 'A'); // "APP -> BMS"
-        
+        bool isApp = (prefix[0] == 'A' || prefix[0] == 'I'); // "APP -> BMS" or "INJ -> BMS"
+
         if (addr == 0xD2 || addr == 0x81 || addr == 0x51 || addr == 0xA5) {
             if (isApp) {
                 if (func == 0x03 && length == 8) {
@@ -665,10 +1204,10 @@ void MitmSniffer::printHex(const char* prefix, const uint8_t* data, size_t lengt
         }
     } else if (mitmSniffer.targetType == TargetBmsType::JBD && length >= 4) {
         if (data[0] == 0xDD) {
-            uint8_t action = data[1]; // 0xA5 Read, 0x5A Write, 0x03/0x04 Response
+            uint8_t action = data[1];
             uint8_t reg = data[2];
-            bool isApp = (prefix[0] == 'A');
-            
+            bool isApp = (prefix[0] == 'A' || prefix[0] == 'I');
+
             if (isApp) {
                 if (action == 0xA5) {
                     if (mitm_log_level >= 2) Serial.printf("      [JBD] READ register 0x%02X\n", reg);
@@ -689,7 +1228,7 @@ void MitmSniffer::printHex(const char* prefix, const uint8_t* data, size_t lengt
             }
         }
     } else if (mitmSniffer.targetType == TargetBmsType::JK && length >= 5) {
-        bool isApp = (prefix[0] == 'A');
+        bool isApp = (prefix[0] == 'A' || prefix[0] == 'I');
         if (isApp && data[0] == 0xAA && data[1] == 0x55 && data[2] == 0x90 && data[3] == 0xEB) {
             uint8_t cmd = data[4];
             if (cmd != 0x97 || mitm_log_level >= 2) {
@@ -704,19 +1243,16 @@ void MitmSniffer::printHex(const char* prefix, const uint8_t* data, size_t lengt
             uint8_t cmd = data[4];
             if (mitm_log_level >= 2) Serial.printf("      [JK] ACK/CMD 0x%02X\n", cmd);
         } else if (!isApp) {
-            // Check for JK Header
             if (length >= 4 && data[0] == 0x55 && data[1] == 0xAA && data[2] == 0xEB && data[3] == 0x90) {
                 mitmSniffer.jk_rx_buffer.clear();
             }
-            
-            // Append to buffer if we are currently receiving a frame
+
             if (!mitmSniffer.jk_rx_buffer.empty() || (length >= 4 && data[0] == 0x55 && data[1] == 0xAA && data[2] == 0xEB && data[3] == 0x90)) {
                 mitmSniffer.jk_rx_buffer.insert(mitmSniffer.jk_rx_buffer.end(), data, data + length);
-                
-                // If we reached the full 300 bytes frame
+
                 if (mitmSniffer.jk_rx_buffer.size() == 300) {
                     uint16_t sum = 0;
-                    for(int i = 0; i < 299; i++) {
+                    for (int i = 0; i < 299; i++) {
                         sum += mitmSniffer.jk_rx_buffer[i];
                     }
                     if ((sum & 0xFF) == mitmSniffer.jk_rx_buffer[299]) {
@@ -738,7 +1274,7 @@ void MitmSniffer::printHex(const char* prefix, const uint8_t* data, size_t lengt
             }
         }
     } else if (mitmSniffer.targetType == TargetBmsType::ANT && length > 0) {
-        bool isApp = (prefix[0] == 'A');
+        bool isApp = (prefix[0] == 'A' || prefix[0] == 'I');
         if (isApp) {
             if (data[0] == 0xDB) {
                 if (mitm_log_level >= 2) Serial.println("      [ANT] READ ALL DATA (0xDB)");
@@ -751,55 +1287,49 @@ void MitmSniffer::printHex(const char* prefix, const uint8_t* data, size_t lengt
 
 void MitmSniffer::decodeJkTelemetry(const uint8_t* buffer) {
     Serial.println("\n============= JK BMS LIVE STATUS =============");
-    
-    // Voltages
-    uint32_t pack_volt_mv = buffer[118] | (buffer[119]<<8) | (buffer[120]<<16) | (buffer[121]<<24);
-    int32_t pack_curr_ma = buffer[126] | (buffer[127]<<8) | (buffer[128]<<16) | (buffer[129]<<24);
+
+    uint32_t pack_volt_mv = buffer[118] | (buffer[119] << 8) | (buffer[120] << 16) | (buffer[121] << 24);
+    int32_t pack_curr_ma  = buffer[126] | (buffer[127] << 8) | (buffer[128] << 16) | (buffer[129] << 24);
     Serial.printf("Voltage:      %.2f V\n", pack_volt_mv / 1000.0);
     Serial.printf("Current:      %.2f A\n", pack_curr_ma / 1000.0);
     Serial.printf("Power:        %.0f W\n", (pack_volt_mv / 1000.0) * (pack_curr_ma / 1000.0));
-    
-    // Capacity
-    uint32_t cap_rem_mah = buffer[142] | (buffer[143]<<8) | (buffer[144]<<16) | (buffer[145]<<24);
-    uint32_t cap_nom_mah = buffer[146] | (buffer[147]<<8) | (buffer[148]<<16) | (buffer[149]<<24);
+
+    uint32_t cap_rem_mah = buffer[142] | (buffer[143] << 8) | (buffer[144] << 16) | (buffer[145] << 24);
+    uint32_t cap_nom_mah = buffer[146] | (buffer[147] << 8) | (buffer[148] << 16) | (buffer[149] << 24);
     uint8_t soc = buffer[141];
     Serial.printf("SOC:          %d %%\n", soc);
     Serial.printf("Remaining:    %.1f Ah / %.1f Ah\n", cap_rem_mah / 1000.0, cap_nom_mah / 1000.0);
-    
-    // Cells
-    uint16_t avg_cell = buffer[58] | (buffer[59]<<8);
-    uint16_t delta_cell = buffer[60] | (buffer[61]<<8);
+
+    uint16_t avg_cell = buffer[58] | (buffer[59] << 8);
+    uint16_t delta_cell = buffer[60] | (buffer[61] << 8);
     Serial.printf("Cell Avg:     %.3f V\n", avg_cell / 1000.0);
     Serial.printf("Cell Delta:   %.3f V (Max: C%d, Min: C%d)\n", delta_cell / 1000.0, buffer[62], buffer[63]);
-    
-    // Temps
-    uint16_t t1 = buffer[130] | (buffer[131]<<8);
-    uint16_t t2 = buffer[132] | (buffer[133]<<8);
-    uint16_t mos_t = buffer[134] | (buffer[135]<<8);
-    Serial.printf("Temps (C):    T1=%.1f, T2=%.1f, MOS=%.1f\n", t1/10.0, t2/10.0, mos_t/10.0);
-    
-    // Status
+
+    uint16_t t1 = buffer[130] | (buffer[131] << 8);
+    uint16_t t2 = buffer[132] | (buffer[133] << 8);
+    uint16_t mos_t = buffer[134] | (buffer[135] << 8);
+    Serial.printf("Temps (C):    T1=%.1f, T2=%.1f, MOS=%.1f\n", t1 / 10.0, t2 / 10.0, mos_t / 10.0);
+
     uint8_t bal_status = buffer[140];
     const char* bal_str = (bal_status == 1) ? "Charging" : ((bal_status == 2) ? "Discharging" : "Off");
     uint8_t chg_mos = buffer[166];
     uint8_t dsg_mos = buffer[167];
     Serial.printf("MOS Status:   CHG=%s, DSG=%s, BAL=%s\n", chg_mos ? "ON" : "OFF", dsg_mos ? "ON" : "OFF", bal_str);
-    
-    uint16_t alarms = buffer[136] | (buffer[137]<<8);
+
+    uint16_t alarms = buffer[136] | (buffer[137] << 8);
     if (alarms > 0) {
         Serial.printf("ALARMS:       0x%04X\n", alarms);
     }
-    
-    // Optionally list all cell voltages
+
     if (mitm_log_level >= 2) {
         Serial.println("--- Cell Voltages ---");
         for (int i = 0; i < 24; i++) {
-            uint16_t v = buffer[6 + i*2] | (buffer[7 + i*2] << 8);
+            uint16_t v = buffer[6 + i * 2] | (buffer[7 + i * 2] << 8);
             if (v > 0) {
-                Serial.printf("  C%02d: %.3f V\n", i+1, v / 1000.0);
+                Serial.printf("  C%02d: %.3f V\n", i + 1, v / 1000.0);
             }
         }
     }
-    
+
     Serial.println("==============================================");
 }

@@ -7,6 +7,11 @@
       subtitle: "ESP32-C3-Zero",
       connect: "Connect USB", disconnect: "Disconnect",
       topFlashBtn: "Flasher",
+      mcpBtn: "AI / MCP",
+      mcpPill: "AI / MCP · Port Free",
+      mcpPausedBanner: "USB port released for AI / MCP — WebSerial is paused so your IDE AI agent can control & sniff the ESP32-C3 directly.",
+      mcpBusyBanner: "USB port is currently in use by your AI / MCP server — ask the AI to release the port (or stop MITM) and click Resume again.",
+      mcpResumeBtn: "Resume WebUI",
       flashTitle: "5-in-1 Firmware Web-Installer (Direct Flash)",
       flashHint: "Connect your ESP32-C3-Zero via USB-C and click 'Flash Firmware' — flashes directly without extra menus, preserves NVS profiles (unless 'Erase NVS' is active), and auto-connects when done.",
       maturityLbl: "Included 5-in-1 Modes & Release Status",
@@ -72,6 +77,11 @@
       subtitle: "ESP32-C3-Zero",
       connect: "USB verbinden", disconnect: "Trennen",
       topFlashBtn: "Flasher",
+      mcpBtn: "AI / MCP",
+      mcpPill: "AI / MCP · Port frei",
+      mcpPausedBanner: "USB-Port für AI / MCP freigegeben — WebSerial ist pausiert, damit deine IDE-KI direkt mit dem ESP32-C3 arbeiten kann.",
+      mcpBusyBanner: "Der USB-Port wird aktuell noch vom AI / MCP-Server gehalten — im KI-Chat kurz den Port freigeben lassen und erneut klicken.",
+      mcpResumeBtn: "WebUI fortsetzen",
       flashTitle: "5-in-1 Firmware Web-Installer (1-Klick Direkt-Flash)",
       flashHint: "ESP32-C3-Zero per USB-C anschließen & auf „Firmware flashen“ klicken — flasht direkt ohne Zwischenmenüs, erhält NVS-Profile (sofern „NVS löschen“ aus ist) und verbindet danach automatisch.",
       maturityLbl: "Enthaltene 5-in-1 Modi & Reifegrad",
@@ -145,7 +155,10 @@
       if (t[k]) el.textContent = t[k];
     });
     $("btnLang").textContent = lang.toUpperCase();
-    $("btnConnect").textContent = serialPort ? t.disconnect : t.connect;
+    $("btnConnect").textContent = (serialPort || mcpPaused) ? t.disconnect : t.connect;
+    if (mcpPaused) {
+      $("connTxt").textContent = t.mcpPill;
+    }
     syncSaveButton();
     renderChemLabels();
     renderMaturityBanner();
@@ -304,6 +317,7 @@
   let fwDetectTimer = null;
   let autoRecoveringUsb = false;
   let postFlashGraceUntil = 0;
+  let mcpPaused = false;
 
   if ("serial" in navigator) {
     navigator.serial.addEventListener("disconnect", (e) => {
@@ -342,19 +356,32 @@
   function syncModeBar(activeMode) {
     const bar = $("modeBar");
     if (!bar) return;
-    const connectedWithFw = (!!serialPort && fwDetected) || isSwitchingMode;
+    const connectedWithFw = (!!serialPort && fwDetected) || isSwitchingMode || mcpPaused;
     const topBarEl = $("topBar");
     if (topBarEl) topBarEl.classList.toggle("offline-compact", !connectedWithFw);
     bar.classList.toggle("hidden", !connectedWithFw);
     bar.querySelectorAll(".mode-btn").forEach((b) => {
       b.classList.toggle("active", !manualFlasherOpen && b.dataset.mode === activeMode);
-      b.disabled = isSwitchingMode;
+      b.disabled = isSwitchingMode || mcpPaused;
     });
     const topFlash = $("btnTopFlash");
     if (topFlash) {
-      topFlash.classList.toggle("hidden", !serialPort || !fwDetected || isSwitchingMode || isFlashing);
+      topFlash.classList.toggle("hidden", !serialPort || !fwDetected || isSwitchingMode || isFlashing || mcpPaused);
       topFlash.classList.toggle("active", manualFlasherOpen);
     }
+    const btnMcp = $("btnMcpMode");
+    if (btnMcp) {
+      const showMcp = ((!!serialPort && fwDetected) || mcpPaused) && !isSwitchingMode && !isFlashing;
+      btnMcp.classList.toggle("hidden", !showMcp);
+      btnMcp.classList.toggle("active", mcpPaused);
+    }
+    const bannerMcp = $("mcpPauseBanner");
+    if (bannerMcp) {
+      bannerMcp.classList.toggle("hidden", !mcpPaused);
+      if (!mcpPaused) bannerMcp.classList.remove("busy");
+    }
+    $("tab-controller").classList.toggle("mcp-paused-dim", mcpPaused);
+    $("tab-mitm").classList.toggle("mcp-paused-dim", mcpPaused);
     syncSaveButton();
   }
 
@@ -417,11 +444,59 @@
 
   function setConnUI(online, label, switching = false) {
     const pill = $("connPill");
-    pill.classList.toggle("online", online && !switching);
-    pill.classList.toggle("switching", switching);
+    pill.classList.toggle("online", online && !switching && !mcpPaused);
+    pill.classList.toggle("switching", switching && !mcpPaused);
+    pill.classList.toggle("mcp", mcpPaused);
     $("connTxt").textContent = label || (online ? "Connected" : "Offline");
-    $("btnConnect").textContent = (online || switching) ? I18N[lang].disconnect : I18N[lang].connect;
-    if (!online && !switching) syncModeBar("");
+    $("btnConnect").textContent = (online || switching || mcpPaused) ? I18N[lang].disconnect : I18N[lang].connect;
+    if (!online && !switching && !mcpPaused) syncModeBar("");
+  }
+
+  async function enterMcpPause() {
+    if (mcpPaused || !serialPort || !fwDetected || isFlashing || isSwitchingMode) return;
+    mcpPaused = true;
+    manualFlasherOpen = false;
+    await closePortQuietly();
+    showView(state.bms === "mitm" ? "mitm" : "controller");
+    $("mcpPauseMsg").textContent = I18N[lang].mcpPausedBanner;
+    $("mcpPauseBanner").classList.remove("busy");
+    setConnUI(false, I18N[lang].mcpPill, false);
+    syncModeBar(state.bms);
+  }
+
+  async function resumeFromMcpPause() {
+    if (!mcpPaused || isFlashing || isSwitchingMode) return;
+    try {
+      let cand = null;
+      if ("serial" in navigator) {
+        const ports = await navigator.serial.getPorts();
+        if (ports.length) {
+          if (lastPortInfo && lastPortInfo.usbVendorId) {
+            cand = ports.find((p) => {
+              const info = p.getInfo ? p.getInfo() : {};
+              return info.usbVendorId === lastPortInfo.usbVendorId &&
+                     info.usbProductId === lastPortInfo.usbProductId;
+            }) || null;
+          }
+          if (!cand) cand = ports[0];
+        }
+      }
+      if (!cand) {
+        cand = await navigator.serial.requestPort();
+      }
+      mcpPaused = false;
+      await openAuthorizedPort(cand);
+      syncModeBar(state.bms);
+    } catch (_) {
+      mcpPaused = true;
+      serialPort = null;
+      const banner = $("mcpPauseBanner");
+      banner.classList.remove("hidden");
+      banner.classList.add("busy");
+      $("mcpPauseMsg").textContent = I18N[lang].mcpBusyBanner;
+      setConnUI(false, I18N[lang].mcpPill, false);
+      syncModeBar(state.bms);
+    }
   }
 
   async function openAuthorizedPort(port) {
@@ -434,6 +509,7 @@
     setConnUI(true, "USB 115200");
     readLoop();
     await new Promise((r) => setTimeout(r, 120));
+    await sendCmd("api off");
     await sendCmd("json");
     if (pollTimer) clearInterval(pollTimer);
     pollTimer = setInterval(() => sendCmd("json"), 1000);
@@ -476,6 +552,7 @@
     autoRecoveringUsb = false;
     postFlashGraceUntil = 0;
     manualFlasherOpen = false;
+    mcpPaused = false;
     uiDirty = false;
     await closePortQuietly();
     setConnUI(false, "Offline");
@@ -578,6 +655,16 @@
           const jIdx = line.indexOf("JSON:{");
           if (jIdx >= 0) {
             handleJson(line.slice(jIdx + 5));
+          } else if (line.startsWith("API:{")) {
+            // Suppress internal machine API mode handover ACKs in WebUI console
+          } else if (line.startsWith("MITM_SCAN:{")) {
+            try {
+              const sc = JSON.parse(line.slice(10));
+              if (Array.isArray(sc.devices)) {
+                mitmDevices = sc.devices.map((d) => ({ idx: String(d.idx), name: d.name || "Unknown", mac: d.mac }));
+                renderMitmDevices();
+              }
+            } catch (_) {}
           } else {
             const trimmed = line.trim();
             const isPollNoise =
@@ -1146,7 +1233,9 @@
   // =========================================================================
   // Event Bindings
   // =========================================================================
-  $("btnConnect").addEventListener("click", () => serialPort ? disconnectSerial() : connectSerial());
+  $("btnConnect").addEventListener("click", () => (serialPort || mcpPaused) ? disconnectSerial() : connectSerial());
+  $("btnMcpMode").addEventListener("click", () => mcpPaused ? resumeFromMcpPause() : enterMcpPause());
+  $("btnMcpResume").addEventListener("click", () => resumeFromMcpPause());
   $("btnTopFlash").addEventListener("click", () => {
     if (!serialPort || isFlashing) return;
     manualFlasherOpen = !manualFlasherOpen;
