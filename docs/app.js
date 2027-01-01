@@ -18,7 +18,7 @@
       mDescJbd: "EEPROM save, app auth, 11x shutdown counters & balancing",
       mDescAnt: "ANT App v1 & v2 support, 64-bit alarms/warnings & history",
       mDescDaly: "Dual BLE Modbus V2 & Classic protocol",
-      mDescJk: "Telemetry & settings (JK BMS App v5 & v6)",
+      mDescJk: "Telemetry & settings (JK BMS App)",
       mDescMitm: "Live BLE packet proxy & decoder between official app and real BMS",
       alreadyFlashedHint: "Board already flashed? Simply click 'Connect USB' in the top bar — the active BMS mode is detected automatically.",
       jkAlphaTag: "ALPHA · v5 & v6",
@@ -88,7 +88,7 @@
       mDescJbd: "EEPROM-Save, App-Auth, 11x Abschaltungszähler & Balancing",
       mDescAnt: "ANT-App v1 & v2 kompatibel, 64-Bit Alarme/Warnungen & History",
       mDescDaly: "Dual BLE Modbus V2 & Classic Protokoll",
-      mDescJk: "Telemetrie & Settings (JK-BMS App v5 & v6)",
+      mDescJk: "Telemetrie & Settings (JK-BMS App)",
       mDescMitm: "Live BLE-Proxy & Paket-Decoder zwischen App und echtem BMS",
       alreadyFlashedHint: "Board bereits geflasht? Einfach oben rechts auf „USB verbinden“ klicken — der aktive BMS-Modus wird automatisch erkannt.",
       jkAlphaTag: "ALPHA · v5 & v6",
@@ -950,7 +950,7 @@
       if (d.cycles !== undefined) state.cycles = Number(d.cycles);
       state.errcnt = Array.isArray(d.errcnt) ? d.errcnt.map(Number) : [];
 
-      const statusTag = state.bms === "jk" ? " · ALPHA (v5/v6)" : state.bms === "daly" ? " · BETA" : "";
+      const statusTag = state.bms === "daly" ? " · BETA" : "";
       setConnUI(true, `${state.bms.toUpperCase()} · ${state.cells.length}S${statusTag}`);
       syncModeBar(state.bms);
       if (!manualFlasherOpen && activeView !== "controller") showView("controller");
@@ -1055,10 +1055,7 @@
   function renderMaturityBanner() {
     const el = $("bmsMaturityBanner");
     if (!el) return;
-    if (state.bms === "jk") {
-      el.className = "banner danger";
-      el.textContent = I18N[lang].jkAlphaBanner;
-    } else if (state.bms === "daly") {
+    if (state.bms === "daly") {
       el.className = "banner warn";
       el.textContent = I18N[lang].dalyBetaBanner;
     } else {
